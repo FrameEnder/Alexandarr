@@ -162,6 +162,7 @@ jobs:
   image:
     name: Docker image (${{ matrix.arch }})
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: amd64, os: ubuntu-latest }
@@ -181,23 +182,32 @@ jobs:
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "$IMAGE:$VERSION-${{ matrix.arch }}"
+          # The registry can refuse the very first push while it creates the package.
+          for i in 1 2 3 4; do docker push -q "$IMAGE:$VERSION-${{ matrix.arch }}" && exit 0; sleep $((i * 10)); done
+          exit 1
+
+  publish-image:
+    name: Docker image for both
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [image, server]
+    runs-on: ubuntu-latest
+    permissions: { contents: read, packages: write }
+    steps:
+      - run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
 
   release:
     name: Release
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [linux, windows, android, image]
+    needs: [linux, windows, android]
     runs-on: ubuntu-latest
-    permissions: { contents: write, packages: write }
+    permissions: { contents: write }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with: { pattern: release-*, path: files, merge-multiple: true }
-      - name: Publish the image for both kinds of processor
-        run: |
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
