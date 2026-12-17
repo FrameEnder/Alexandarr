@@ -1,0 +1,107 @@
+use anyhow::Result;
+use parking_lot::{Mutex, MutexGuard};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+
+pub struct Db(Mutex<Connection>);
+
+const SCHEMA: &str = r#"
+CREATE TABLE users(
+  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN('admin','mod','user')), disabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE api_keys(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+  name TEXT NOT NULL, prefix TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL,
+  last_used_at INTEGER, expires_at INTEGER);
+CREATE TABLE games(
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, sort_title TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'PC (Windows)',
+  status TEXT NOT NULL DEFAULT 'active', meta_state TEXT NOT NULL DEFAULT 'pending', meta_note TEXT NOT NULL DEFAULT '',
+  provider TEXT, provider_id TEXT, short_description TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+  developer TEXT NOT NULL DEFAULT '', publisher TEXT NOT NULL DEFAULT '', release_date TEXT NOT NULL DEFAULT '',
+  website TEXT NOT NULL DEFAULT '', rating INTEGER, requirements TEXT NOT NULL DEFAULT '', links TEXT NOT NULL DEFAULT '[]',
+  cover TEXT, hero TEXT, logo TEXT, header TEXT, locked TEXT NOT NULL DEFAULT '[]', evidence TEXT NOT NULL DEFAULT '{}',
+  uploader_id INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE game_terms(game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE, kind TEXT NOT NULL,
+  name TEXT NOT NULL COLLATE NOCASE, pos INTEGER NOT NULL, PRIMARY KEY(game_id, kind, name)) WITHOUT ROWID;
+CREATE INDEX terms_by_name ON game_terms(kind, name);
+CREATE TABLE game_shots(game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE, pos INTEGER NOT NULL, hash TEXT NOT NULL,
+  PRIMARY KEY(game_id, pos)) WITHOUT ROWID;
+CREATE VIRTUAL TABLE games_fts USING fts5(title, people, terms, body, tokenize="unicode61 remove_diacritics 2", prefix='2 3');
+CREATE TABLE versions(
+  id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE, label TEXT NOT NULL, kind TEXT NOT NULL,
+  name TEXT NOT NULL, root TEXT NOT NULL, size INTEGER NOT NULL, file_count INTEGER NOT NULL, chunk_size INTEGER NOT NULL,
+  dirs TEXT NOT NULL DEFAULT '[]', uploader_id INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at INTEGER NOT NULL);
+CREATE INDEX versions_by_game ON versions(game_id);
+CREATE TABLE version_files(version_id INTEGER NOT NULL REFERENCES versions(id) ON DELETE CASCADE, idx INTEGER NOT NULL,
+  path TEXT NOT NULL, size INTEGER NOT NULL, exec INTEGER NOT NULL, hashes BLOB NOT NULL, PRIMARY KEY(version_id, idx)) WITHOUT ROWID;
+CREATE TABLE uploads(
+  id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  game_id INTEGER REFERENCES games(id) ON DELETE SET NULL, name TEXT NOT NULL, title TEXT NOT NULL, label TEXT NOT NULL,
+  kind TEXT NOT NULL, platform TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0, file_count INTEGER NOT NULL,
+  chunk_size INTEGER NOT NULL, dirs TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE upload_files(upload_id TEXT NOT NULL REFERENCES uploads(id) ON DELETE CASCADE, idx INTEGER NOT NULL, path TEXT NOT NULL,
+  size INTEGER NOT NULL, exec INTEGER NOT NULL, PRIMARY KEY(upload_id, idx)) WITHOUT ROWID;
+CREATE TABLE upload_chunks(upload_id TEXT NOT NULL REFERENCES uploads(id) ON DELETE CASCADE, file INTEGER NOT NULL,
+  chunk INTEGER NOT NULL, hash BLOB NOT NULL, PRIMARY KEY(upload_id, file, chunk)) WITHOUT ROWID;
+CREATE TABLE downloads(id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, at INTEGER NOT NULL);
+CREATE INDEX downloads_by_game ON downloads(game_id);
+CREATE INDEX downloads_by_user ON downloads(user_id);
+CREATE TABLE revisions(id INTEGER PRIMARY KEY, game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, at INTEGER NOT NULL, summary TEXT NOT NULL, snapshot TEXT NOT NULL);
+CREATE TABLE flags(id INTEGER PRIMARY KEY, game_id INTEGER REFERENCES games(id) ON DELETE SET NULL, game_title TEXT NOT NULL,
+  uploader_id INTEGER REFERENCES users(id) ON DELETE SET NULL, reporter_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  reason TEXT NOT NULL, note TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', resolution TEXT, resolution_note TEXT,
+  resolver_id INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at INTEGER NOT NULL, resolved_at INTEGER);
+CREATE TABLE audit(id INTEGER PRIMARY KEY, user_id INTEGER, username TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE art(hash TEXT PRIMARY KEY, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL) WITHOUT ROWID;
+"#;
+
+/// Schema steps in order. Add new ones to the end; never edit a released one.
+const MIGRATIONS: &[&str] = &[SCHEMA];
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut c = Connection::open(path)?;
+        c.pragma_update(None, "journal_mode", "WAL")?;
+        c.pragma_update(None, "synchronous", "NORMAL")?;
+        c.pragma_update(None, "foreign_keys", "ON")?;
+        c.busy_timeout(std::time::Duration::from_secs(10))?;
+        let at: usize = c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+        anyhow::ensure!(at <= MIGRATIONS.len(), "this database was made by a newer Alexandarr; update the server image");
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(at) {
+            let tx = c.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            tx.commit()?;
+        }
+        c.set_prepared_statement_cache_capacity(128);
+        Ok(Self(Mutex::new(c)))
+    }
+
+    pub fn get(&self) -> MutexGuard<'_, Connection> {
+        self.0.lock()
+    }
+
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.get().query_row("SELECT value FROM settings WHERE key=?", [key], |r| r.get(0)).optional().ok().flatten()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.get().execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
+        Ok(())
+    }
+
+    pub fn audit(&self, user: Option<(i64, &str)>, action: &str, detail: &str) {
+        let (id, name) = user.map_or((None, "system"), |(i, n)| (Some(i), n));
+        let _ = self.get().execute(
+            "INSERT INTO audit(user_id,username,action,detail,at) VALUES(?,?,?,?,?)",
+            params![id, name, action, detail, now()],
+        );
+    }
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+}

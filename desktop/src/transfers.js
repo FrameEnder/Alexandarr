@@ -1,0 +1,367 @@
+'use strict';
+// The transfer engine. It knows nothing about Electron, so it can run in a worker and under test.
+//
+// Files are cut into chunks with a SHA-256 each. Chunks are packed into requests of about 16 MB, so
+// one big file and fifty thousand small ones both keep the line full, and several requests run at
+// once. Every chunk is checked on arrival, and progress is kept on disk for resuming.
+const fs = require('node:fs');
+const fsp = fs.promises;
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
+const { call, request, readAll } = require('./net');
+
+const PACK = 16 << 20, MAX_FRAMES = 2000, HEAD = 44;
+const sha = (b) => crypto.createHash('sha256').update(b).digest();
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const WIN = process.platform === 'win32';
+
+/** Turns a path from the server into one inside `root`, or throws. Never trusts the server here. */
+function safePath(root, rel) {
+  const parts = String(rel).replace(/\\/g, '/').split('/').map((p) => {
+    if (!p || p === '.' || p === '..' || /[\0-\x1f]/.test(p)) throw new Error(`The server sent an unsafe path: ${rel}`);
+    if (!WIN) return p;
+    let q = p.replace(/[<>:"|?*]/g, '_').replace(/[. ]+$/, (m) => '_'.repeat(m.length));
+    if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(q)) q = `_${q}`;
+    return q;
+  });
+  const full = path.resolve(root, ...parts);
+  if (!full.startsWith(path.resolve(root) + path.sep)) throw new Error(`The server sent an unsafe path: ${rel}`);
+  return full;
+}
+const folderName = (s) => s.replace(/[<>:"/\\|?*\0-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 120) || 'Game';
+
+/** Lists a file or folder the way the server wants it. */
+async function scan(source) {
+  const st = await fsp.stat(source);
+  if (st.isFile()) return { kind: 'file', name: path.basename(source), root: path.dirname(source), files: [{ path: path.basename(source), size: st.size, mtime: st.mtimeMs, exec: !WIN && !!(st.mode & 0o111) }], dirs: [], size: st.size };
+  const files = [], dirs = [];
+  let size = 0;
+  const walk = async (dir, rel) => {
+    const list = await fsp.readdir(dir, { withFileTypes: true });
+    if (!list.length && rel) dirs.push(rel);
+    list.sort((a, b) => (a.name < b.name ? -1 : 1));
+    for (const e of list) {
+      const r = rel ? `${rel}/${e.name}` : e.name, full = path.join(dir, e.name);
+      if (e.isDirectory()) await walk(full, r);
+      else if (e.isFile() || e.isSymbolicLink()) {
+        const s = await fsp.stat(full).catch(() => null); // a link to nowhere is left out
+        if (!s?.isFile()) continue;
+        files.push({ path: r, size: s.size, mtime: s.mtimeMs, exec: !WIN && !!(s.mode & 0o111) });
+        size += s.size;
+      }
+    }
+  };
+  await walk(source, '');
+  if (!files.length) throw new Error('That folder has no files.');
+  return { kind: 'folder', name: path.basename(source), root: source, files, dirs, size };
+}
+
+/** Groups [file, chunk] pairs into requests. */
+function* packs(files, chunk, need) {
+  let cur = [], size = 0;
+  for (let f = 0; f < files.length; f++) {
+    const n = Math.ceil(files[f].size / chunk);
+    for (let c = 0; c < n; c++) {
+      if (!need(f, c)) continue;
+      const len = Math.min(chunk, files[f].size - c * chunk);
+      if (cur.length && (size + len > PACK || cur.length >= MAX_FRAMES)) { yield cur; cur = []; size = 0; }
+      cur.push([f, c, len]); size += len;
+    }
+  }
+  if (cur.length) yield cur;
+}
+
+class Engine extends EventEmitter {
+  /** @param dir where state is kept. @param getServer (id) => {url, fingerprint, key} */
+  constructor({ dir, getServer, connections = 6 }) {
+    super();
+    this.dir = dir; this.getServer = getServer; this.connections = connections;
+    this.jobs = new Map();
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+      try {
+        const j = JSON.parse(fs.readFileSync(path.join(dir, f)));
+        if (['queued', 'scanning', 'running', 'finishing'].includes(j.state)) j.state = 'queued';
+        j.rate = 0;
+        this.jobs.set(j.id, j);
+      } catch { fs.rmSync(path.join(dir, f), { force: true }); }
+    }
+  }
+
+  list() {
+    return [...this.jobs.values()].sort((a, b) => b.at - a.at).map(({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server }) => ({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server }));
+  }
+  changed(now) {
+    if (this.timer && !now) return;
+    clearTimeout(this.timer);
+    this.timer = now ? null : setTimeout(() => { this.timer = null; this.emit('change', this.list()); }, 400);
+    if (now) this.emit('change', this.list());
+  }
+  save(j) {
+    const { run, abort, ...rest } = j;
+    const f = path.join(this.dir, `${j.id}.json`);
+    fs.writeFileSync(`${f}.tmp`, JSON.stringify(rest));
+    fs.renameSync(`${f}.tmp`, f);
+  }
+  add(j) { Object.assign(j, { id: crypto.randomUUID(), done: 0, rate: 0, state: 'queued', at: Date.now() / 1000 }); this.jobs.set(j.id, j); this.save(j); this.changed(true); this.next(); return j.id; }
+  upload({ server, source, title, label = '', platform = '', game_id = null, size = 0 }) { return this.add({ dir: 'up', server, source, title: title || path.basename(source), opts: { title: title || '', label, platform, game_id }, size, game_id: game_id ?? undefined }); }
+  download({ server, version_id, game_id, title, target }) {
+    const same = [...this.jobs.values()].find((j) => j.dir === 'down' && j.server === server && j.version_id === version_id && j.state !== 'done');
+    if (same) { this.act(same.id, 'resume'); return same.id; }
+    return this.add({ dir: 'down', server, version_id, game_id, title, target, size: 0 });
+  }
+
+  /** One download and one upload at a time: each already uses every connection it can. */
+  next() {
+    for (const d of ['up', 'down']) {
+      const all = [...this.jobs.values()].filter((j) => j.dir === d);
+      if (all.some((j) => j.abort)) continue;
+      const j = all.filter((x) => x.state === 'queued').sort((a, b) => a.at - b.at)[0];
+      if (j) void this.start(j);
+    }
+  }
+
+  async start(j) {
+    j.abort = new AbortController();
+    const { signal } = j.abort;
+    j.error = undefined;
+    try {
+      await (j.dir === 'up' ? this.runUpload(j, signal) : this.runDownload(j, signal));
+      if (!signal.aborted) { j.state = 'done'; j.done = j.size; }
+    } catch (e) {
+      if (!signal.aborted) { j.state = 'error'; j.error = explain(e); j.abort.abort(); }
+    }
+    j.abort = undefined; j.rate = 0;
+    if (this.jobs.has(j.id)) this.save(j);
+    this.emit(`idle:${j.id}`);
+    this.changed(true);
+    if (j.state === 'done') this.emit('done', j);
+    this.next();
+  }
+
+  async act(id, action) {
+    const j = this.jobs.get(id);
+    if (!j) return;
+    const stop = async () => { if (j.abort) { const idle = new Promise((r) => this.once(`idle:${id}`, r)); j.abort.abort(); await idle; } };
+    if (action === 'resume') { if (!j.abort && j.state !== 'done') { j.state = 'queued'; j.error = undefined; this.save(j); this.changed(true); this.next(); } return; }
+    if (action === 'pause') { if (j.state === 'done') return; j.state = 'paused'; await stop(); j.state = 'paused'; this.save(j); this.changed(true); this.next(); return; }
+    if (action === 'cancel' || action === 'remove') {
+      this.jobs.delete(id);
+      const unfinished = j.state !== 'done';
+      await stop();
+      fs.rmSync(path.join(this.dir, `${id}.json`), { force: true });
+      this.changed(true);
+      if (unfinished && j.dir === 'up' && j.upload) await call(this.getServer(j.server), 'DELETE', `/uploads/${j.upload}`).catch(() => {});
+      // Only ever removes the working folder this job made.
+      if (unfinished && j.dir === 'down' && j.work) await fsp.rm(j.work, { recursive: true, force: true });
+      this.next();
+    }
+  }
+
+  meter(j, n) {
+    j.done = Math.max(0, Math.min(j.size, j.done + n));
+    const m = (j.run ??= { seen: 0, at: performance.now() });
+    m.seen += Math.max(0, n);
+    const dt = performance.now() - m.at;
+    if (dt > 1000) { const r = (m.seen / dt) * 1000; j.rate = j.rate ? j.rate * 0.6 + r * 0.4 : r; m.seen = 0; m.at = performance.now(); }
+    this.changed();
+  }
+
+  /** Runs `work` over every pack with several connections, retrying what can be retried. */
+  async pool(groups, signal, work) {
+    const it = groups[Symbol.iterator]();
+    let failed;
+    const worker = async () => {
+      for (let g = it.next(); !g.done && !failed && !signal.aborted; g = it.next()) {
+        for (let n = 0; ; n++) {
+          try { await work(g.value); break; } catch (e) {
+            if (signal.aborted || failed) return;
+            const fatal = e.code === 'PIN' || e.fatal || (e.status >= 400 && e.status < 500 && e.status !== 429) || e.status === 507 || ['ENOSPC', 'EACCES', 'EPERM', 'EROFS', 'ENOENT', 'EDQUOT'].includes(e.code);
+            if (fatal || n >= 7) { failed = e; return; }
+            await wait(Math.min(15000, 400 * 2 ** n));
+          }
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: this.connections }, worker));
+    if (failed) throw failed;
+  }
+
+  async runUpload(j, signal) {
+    const server = this.getServer(j.server);
+    j.state = 'scanning'; this.changed(true);
+    const s = await scan(j.source);
+    const sig = sha(JSON.stringify(s.files)).toString('hex');
+    if (j.upload && j.sig !== sig) {
+      // The files changed since the upload began, so what the server holds may not match them.
+      await call(server, 'DELETE', `/uploads/${j.upload}`).catch(() => {});
+      j.upload = undefined;
+    }
+    j.size = s.size;
+    let st;
+    if (j.upload) st = await call(server, 'GET', `/uploads/${j.upload}`, undefined, { signal, timeout: 600000 }).catch((e) => { if (e.status === 404) return null; throw e; });
+    if (!st) {
+      st = await call(server, 'POST', '/uploads', { name: s.name, kind: s.kind, ...j.opts, files: s.files.map(({ path: p, size, exec }) => ({ path: p, size, exec })), dirs: s.dirs }, { signal });
+      j.upload = st.id; j.sig = sig; this.save(j);
+    }
+    for (let round = 0; ; round++) {
+      const have = new Set();
+      for (const [f, c, n] of st.have) for (let k = 0; k < n; k++) have.add(f * 2 ** 24 + c + k);
+      j.done = st.received; j.state = 'running'; j.run = undefined; this.changed(true);
+      let sent = 0;
+      await this.pool(packs(s.files, st.chunk_size, (f, c) => !have.has(f * 2 ** 24 + c)), signal, async (pack) => {
+        sent++;
+        const total = pack.reduce((a, p) => a + p[2] + HEAD, 0);
+        const body = Buffer.allocUnsafe(total);
+        let at = 0;
+        for (const [f, c, len] of pack) {
+          const h = await fsp.open(path.join(s.root, s.files[f].path), 'r');
+          let got = 0;
+          try { while (got < len) { const r = await h.read(body, at + HEAD + got, len - got, c * st.chunk_size + got); if (!r.bytesRead) break; got += r.bytesRead; } } finally { await h.close(); }
+          if (got !== len) throw Object.assign(new Error(`${s.files[f].path} changed while it was being uploaded.`), { fatal: true });
+          body.writeUInt32BE(f, at); body.writeUInt32BE(c, at + 4); body.writeUInt32BE(len, at + 8);
+          sha(body.subarray(at + HEAD, at + HEAD + len)).copy(body, at + 12);
+          at += HEAD + len;
+        }
+        let counted = 0;
+        try {
+          const res = await request(server, 'POST', `/api/v1/uploads/${j.upload}/chunks`, { headers: { 'content-type': 'application/octet-stream' }, body: meterBody(body, (n) => { counted += n; this.meter(j, n); }), signal, timeout: 300000, sockets: 16 });
+          const v = JSON.parse((await readAll(res)).toString() || '{}');
+          if (res.statusCode >= 400) throw Object.assign(new Error(v.error?.message ?? `The server answered ${res.statusCode}.`), { status: res.statusCode });
+          if (v.bad.length) throw new Error('Some pieces arrived damaged.');
+          this.meter(j, -pack.length * HEAD);
+        } catch (e) { this.meter(j, -counted); throw e; }
+      });
+      if (signal.aborted) return;
+      if (!sent) break;
+      if (round > 4) throw new Error('The server keeps missing pieces of this upload.');
+      st = await call(server, 'GET', `/uploads/${j.upload}`, undefined, { signal });
+    }
+    j.state = 'finishing'; j.rate = 0; this.changed(true);
+    const r = await call(server, 'POST', `/uploads/${j.upload}/complete`, undefined, { signal, timeout: 3600000 });
+    j.game_id = r.game_id; j.version_id = r.version_id;
+  }
+
+  async runDownload(j, signal) {
+    const server = this.getServer(j.server);
+    j.state = 'scanning'; this.changed(true);
+    const m = await call(server, 'GET', `/versions/${j.version_id}/manifest?start=1`, undefined, { signal });
+    j.size = m.size;
+    if (!j.work) {
+      await fsp.mkdir(j.target, { recursive: true });
+      // Work beside the final place, so finishing is a rename and not a copy.
+      const base = folderName(m.title);
+      for (let i = 1; ; i++) {
+        const name = i === 1 ? base : `${base} (${i})`;
+        const final = path.join(j.target, name), work = path.join(j.target, `${name}.alxpart`);
+        if (fs.existsSync(final)) continue;
+        try { await fsp.mkdir(work); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+        j.final = final; j.work = work; j.have = {};
+        break;
+      }
+      const fsinfo = await fsp.statfs(j.target).catch(() => null);
+      if (fsinfo && fsinfo.bavail * fsinfo.bsize < m.size) { await fsp.rmdir(j.work); j.work = undefined; throw Object.assign(new Error(`This game needs ${(m.size / 1e9).toFixed(1)} GB and the disk has ${((fsinfo.bavail * fsinfo.bsize) / 1e9).toFixed(1)} GB free.`), { fatal: true }); }
+      this.save(j);
+    }
+    await fsp.mkdir(j.work, { recursive: true });
+    const files = m.files.map((f) => ({ ...f, full: safePath(j.work, f.path) }));
+    // Two names that differ only by case, or only by characters Windows forbids, would overwrite each other.
+    if (WIN || process.platform === 'darwin') { const seen = new Set(); for (const f of files) { const k = f.full.toLowerCase(); if (seen.has(k)) throw Object.assign(new Error(`This game has two files that can't exist side by side on this system: ${f.path}`), { fatal: true }); seen.add(k); } }
+    const made = new Set();
+    for (const d of [...m.dirs.map((d) => safePath(j.work, d)), ...files.map((f) => path.dirname(f.full))]) if (!made.has(d)) { await fsp.mkdir(d, { recursive: true }); made.add(d); }
+    for (const f of files) if (!f.size) await fsp.writeFile(f.full, '');
+
+    // Which chunks are already here. Re-read them: after a crash the disk is the only truth.
+    const have = files.map((f, i) => Buffer.from(j.have[i] ?? '', 'base64'));
+    const bit = (i, c) => !!(have[i][c >> 3] & (1 << (c & 7)));
+    const setBit = (i, c, on) => { if (!have[i].length) have[i] = Buffer.alloc(Math.ceil(files[i].size / m.chunk_size / 8) || 1); if (on) have[i][c >> 3] |= 1 << (c & 7); else have[i][c >> 3] &= ~(1 << (c & 7)); };
+    const hashOf = (f, c) => Buffer.from(f.hashes.slice(c * 64, c * 64 + 64), 'hex');
+    j.done = 0; j.run = undefined;
+    for (let i = 0; i < files.length; i++) {
+      if (!have[i].length) continue;
+      const h = await fsp.open(files[i].full, 'r').catch(() => null);
+      for (let c = 0; c * m.chunk_size < files[i].size; c++) {
+        if (signal.aborted) { await h?.close(); return; }
+        if (!bit(i, c)) continue;
+        const len = Math.min(m.chunk_size, files[i].size - c * m.chunk_size), b = Buffer.alloc(len);
+        const r = h ? await h.read(b, 0, len, c * m.chunk_size).catch(() => ({ bytesRead: 0 })) : { bytesRead: 0 };
+        if (r.bytesRead === len && sha(b).equals(hashOf(files[i], c))) { j.done += len; this.changed(); } else setBit(i, c, false);
+      }
+      await h?.close();
+    }
+    let saved = Date.now();
+    const keep = () => { j.have = {}; have.forEach((b, i) => { if (b.length) j.have[i] = b.toString('base64'); }); if (this.jobs.has(j.id)) this.save(j); };
+    j.state = 'running'; this.changed(true);
+    try {
+      await this.pool(packs(files, m.chunk_size, (f, c) => !bit(f, c)), signal, async (pack) => {
+        const todo = pack.filter(([f, c]) => !bit(f, c));
+        if (!todo.length) return;
+        let counted = 0;
+        try {
+          const res = await request(server, 'POST', `/api/v1/versions/${j.version_id}/chunks`, { headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ chunks: todo.map(([f, c]) => [f, c]) })), signal, sockets: 16 });
+          if (res.statusCode !== 200) { const t = await readAll(res); let e; try { e = JSON.parse(t).error; } catch { /* not JSON */ } throw Object.assign(new Error(e?.message ?? `The server answered ${res.statusCode}.`), { status: res.statusCode }); }
+          const it = reader(res, (n) => { counted += n; this.meter(j, n); });
+          for (const [f, c, len] of todo) {
+            const head = await it(HEAD);
+            if (head.readUInt32BE(0) !== f || head.readUInt32BE(4) !== c || head.readUInt32BE(8) !== len) throw new Error('The server sent the wrong piece.');
+            const data = await it(len);
+            if (!sha(data).equals(hashOf(files[f], c))) throw Object.assign(new Error(`${files[f].path} keeps arriving damaged. The copy on the server may be bad. An admin can run Check files on its listing.`), { code: 'DAMAGED' });
+            const h = await fsp.open(files[f].full, fs.constants.O_WRONLY | fs.constants.O_CREAT);
+            try { let off = 0; while (off < len) off += (await h.write(data, off, len - off, c * m.chunk_size + off)).bytesWritten; } finally { await h.close(); }
+            setBit(f, c, true);
+            counted -= len + HEAD; // these bytes are safe now
+            this.meter(j, -HEAD);
+          }
+        } catch (e) { this.meter(j, -counted); throw e; }
+        if (Date.now() - saved > 3000) { saved = Date.now(); keep(); }
+      });
+    } finally { keep(); }
+    if (signal.aborted) return;
+    j.state = 'finishing'; this.changed(true);
+    for (const f of files) {
+      if ((await fsp.stat(f.full)).size !== f.size) throw new Error(`${f.path} has the wrong size on disk.`);
+      if (f.exec && !WIN) await fsp.chmod(f.full, 0o755);
+    }
+    let final = j.final;
+    for (let i = 2; fs.existsSync(final); i++) final = `${j.final} (${i})`;
+    await fsp.rename(j.work, final);
+    j.path = final; j.work = undefined; j.have = undefined;
+  }
+}
+
+/** Streams a buffer in slices, so progress follows the network and not the disk. */
+function meterBody(buf, tick) {
+  const { Readable } = require('node:stream');
+  let at = 0;
+  return new Readable({ highWaterMark: 1 << 18, read() { if (at >= buf.length) return void this.push(null); const n = Math.min(1 << 18, buf.length - at); const s = buf.subarray(at, at + n); at += n; tick(n); this.push(s); } });
+}
+
+/** Reads exact byte counts from a response. */
+function reader(res, tick) {
+  const it = res[Symbol.asyncIterator]();
+  let rest = Buffer.alloc(0);
+  return async (n) => {
+    const out = Buffer.allocUnsafe(n);
+    let at = 0;
+    while (at < n) {
+      if (!rest.length) { const r = await it.next(); if (r.done) throw new Error('The connection dropped.'); rest = r.value; tick(rest.length); }
+      const k = Math.min(rest.length, n - at);
+      rest.copy(out, at, 0, k);
+      rest = rest.subarray(k); at += k;
+    }
+    return out;
+  };
+}
+
+function explain(e) {
+  switch (e.code) {
+    case 'ENOSPC': case 'EDQUOT': return 'The disk is full. Make room, then press Resume.';
+    case 'EACCES': case 'EPERM': case 'EROFS': return `This app isn't allowed to use that folder: ${e.path ?? ''}`;
+    case 'ENOENT': return `A file is no longer there: ${e.path ?? ''}`;
+    case 'ECONNREFUSED': case 'ECONNRESET': case 'EPIPE': case 'ETIMEDOUT': case 'EHOSTUNREACH': case 'ENETUNREACH': case 'ENOTFOUND': case 'EAI_AGAIN': return "The server can't be reached. Press Resume when it's back.";
+    default: return e.message;
+  }
+}
+
+module.exports = { Engine, scan, safePath, folderName };

@@ -1,0 +1,222 @@
+name: Build and release
+
+# Every push is built and tested. Pushes to main also become a release, which the apps update from.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  VERSION: 0.1.${{ github.run_number }}
+
+jobs:
+  ui:
+    name: Interface
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
+      - run: npm ci && npm run build
+        working-directory: ui
+      - uses: actions/upload-artifact@v4
+        with: { name: ui, path: ui/dist, retention-days: 3 }
+
+  server:
+    name: Server tests
+    needs: ui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { name: ui, path: ui/dist }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            server/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('server/Cargo.lock') }}
+      - run: cargo test --locked && cargo build --locked
+        working-directory: server
+      # Other people's servers can be down, so this reports but never blocks a release.
+      - name: Live game database check
+        continue-on-error: true
+        timeout-minutes: 5
+        run: cargo test --locked live -- --ignored --nocapture
+        working-directory: server
+      - uses: actions/upload-artifact@v4
+        with: { name: server-bin, path: server/target/debug/alexandarr, retention-days: 3 }
+
+  linux:
+    name: Linux AppImage
+    needs: server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - uses: actions/download-artifact@v4
+        with: { name: ui, path: desktop/ui }
+      - uses: actions/download-artifact@v4
+        with: { name: server-bin, path: bin }
+      - run: npm ci
+        working-directory: desktop
+      - name: Move real files through a real server
+        run: chmod +x ../bin/alexandarr && ALEXANDARR_BIN="$PWD/../bin/alexandarr" npm test
+        working-directory: desktop
+      - run: npx electron-builder --linux --publish never -c.extraMetadata.version=$VERSION
+        working-directory: desktop
+      - name: The AppImage starts and stays up
+        run: |
+          chmod +x dist/Alexandarr.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 timeout 20 xvfb-run -a dist/Alexandarr.AppImage --no-sandbox && code=$? || code=$?
+          test "$code" = 124
+        working-directory: desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            desktop/dist/Alexandarr.AppImage
+            desktop/dist/latest-linux.yml
+          if-no-files-found: error
+
+  windows:
+    name: Windows installer
+    needs: ui
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - uses: actions/download-artifact@v4
+        with: { name: ui, path: desktop/ui }
+      - run: npm ci && node --test test/update.test.js test/windows.test.js
+        working-directory: desktop
+      - run: npx electron-builder --win --publish never "-c.extraMetadata.version=$env:VERSION"
+        working-directory: desktop
+      - name: The app starts and stays up
+        run: |
+          $p = Start-Process dist/win-unpacked/Alexandarr.exe -PassThru
+          Start-Sleep 12
+          if ($p.HasExited) { throw "The app closed with code $($p.ExitCode)" }
+          Stop-Process -Name Alexandarr -Force
+        working-directory: desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            desktop/dist/Alexandarr-Setup.exe
+            desktop/dist/Alexandarr-Setup.exe.blockmap
+            desktop/dist/latest.yml
+          if-no-files-found: error
+
+  android:
+    name: Android APK
+    needs: server
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+    outputs:
+      signed: ${{ steps.key.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      - uses: actions/download-artifact@v4
+        with: { name: ui, path: ui/dist }
+      - uses: actions/download-artifact@v4
+        with: { name: server-bin, path: bin }
+      - id: key
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/alexandarr.p12"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/alexandarr.p12" >> "$GITHUB_ENV"
+            echo "signed=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No signing key yet, so this APK can't update an installed one. Run scripts/android-signing.sh once."
+            echo "signed=no" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test and build
+        run: |
+          chmod +x gradlew ../bin/alexandarr
+          export ALEXANDARR_BIN="$PWD/../bin/alexandarr" APP_VERSION=$VERSION APP_BUILD=${{ github.run_number }}
+          ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+          mv app/build/outputs/apk/release/app-release.apk Alexandarr.apk
+        working-directory: android
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: android-reports, path: android/app/build/reports }
+      - uses: actions/upload-artifact@v4
+        with: { name: release-android, path: android/Alexandarr.apk, if-no-files-found: error }
+
+  # Both kinds of UGREEN NAS: Intel and AMD models use amd64, the ARM models use arm64.
+  image:
+    name: Docker image (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-latest }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@v5
+      - run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - run: docker build --build-arg VERSION=$VERSION -t "$IMAGE:$VERSION-${{ matrix.arch }}" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" .
+      - name: The container becomes healthy
+        run: |
+          docker run -d --name alexandarr --health-interval=2s --health-start-period=1s --security-opt no-new-privileges "$IMAGE:$VERSION-${{ matrix.arch }}"
+          for i in $(seq 30); do s=$(docker inspect -f '{{.State.Health.Status}}' alexandarr); [ "$s" = healthy ] && break; sleep 1; done
+          docker logs alexandarr
+          test "$s" = healthy
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:$VERSION-${{ matrix.arch }}"
+
+  release:
+    name: Release
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [linux, windows, android, image]
+    runs-on: ubuntu-latest
+    permissions: { contents: write, packages: write }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { pattern: release-*, path: files, merge-multiple: true }
+      - name: Publish the image for both kinds of processor
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$VERSION" -t "$IMAGE:latest" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ needs.android.outputs.signed }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          {
+            echo "$MESSAGE"
+            echo
+            echo "| For | Get |"
+            echo "| --- | --- |"
+            echo "| Server | \`docker pull ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION\` |"
+            echo "| Linux | Alexandarr.AppImage |"
+            echo "| Windows | Alexandarr-Setup.exe |"
+            echo "| Android | Alexandarr.apk |"
+            if [ "$SIGNED" != yes ]; then
+              echo
+              echo "This APK has a temporary signature. To move to a later version, uninstall it first. Run \`scripts/android-signing.sh\` once to fix that for good."
+            fi
+          } > notes.md
+          ls -l files
+          gh release create "v$VERSION" files/* docker-compose.yml --title "Alexandarr $VERSION" --notes-file notes.md --latest --target "$GITHUB_SHA"

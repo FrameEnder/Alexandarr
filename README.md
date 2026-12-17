@@ -1,0 +1,110 @@
+# Alexandarr
+
+A game archive you host yourself. Upload the games you own (Steam, GOG or your own ROM dumps) and each one becomes a store-style page, with box art, description, tags and screenshots found for you. Everyone you give an account can browse, download and edit.
+
+- **Server:** one small Docker container for Intel, AMD and ARM, including UGREEN NAS models.
+- **Apps:** Linux AppImage, Windows installer, Android APK. They update themselves from this repository, or from any other you choose.
+- **Web page:** the same store in a browser, with uploads and ZIP downloads.
+
+## Start the server
+
+On a UGREEN NAS, open the **Docker** app, go to **Project**, create a project and paste [`docker-compose.yml`](docker-compose.yml). Anywhere else:
+
+```sh
+curl -LO https://raw.githubusercontent.com/FrameEnder/Alexandarr/main/docker-compose.yml
+docker compose up -d        # or: podman compose up -d
+docker logs alexandarr      # shows the setup code and the certificate fingerprint
+```
+
+1. Set `ALEXANDARR_HOSTS` in the file to your server's names and addresses before the first start.
+2. Open `https://<your server>:7667`. The browser warns once, because the server made its own certificate.
+3. Enter the setup code from the log and create the admin account.
+4. Add people under **Admin, Accounts**. Each gets a password and an API key.
+
+To update the server, pull the new image: `docker compose pull && docker compose up -d`.
+
+## Get the apps
+
+They are on the [latest release](https://github.com/FrameEnder/Alexandarr/releases/latest).
+
+| System | File |
+| --- | --- |
+| Linux | `Alexandarr.AppImage` (mark it as executable) |
+| Windows | `Alexandarr-Setup.exe` (not code signed, so SmartScreen asks: More info, Run anyway) |
+| Android 8 or later | `Alexandarr.apk` |
+
+Enter the server's address, compare the fingerprint with the one in the log, and sign in with an API key or your password.
+
+### Updates from another repository
+
+In the app, open **Account and settings, Updates** and enter any GitHub, Gitea or Forgejo repository that publishes releases with the same file names. A fork of this repository does that by itself on every push to `main`.
+
+## Who can do what
+
+| | User | Moderator | Admin |
+| --- | --- | --- | --- |
+| Browse, download, upload | yes | yes | yes |
+| Edit listings, artwork and tags, and undo changes | yes* | yes* | yes |
+| Flag an upload | | yes | yes |
+| Act on flags, hide or delete games | | | yes |
+| Accounts, settings, activity log | | | yes |
+
+\* An admin can limit editing to the uploader and admins.
+
+## How games are recognized
+
+In this order:
+
+1. The Steam app ID or GOG ID inside the files.
+2. For ROMs, the file's hash, looked up on Hasheous.
+3. The cleaned-up name, compared with Steam, GOG, IGDB, RAWG and Wikipedia. Only a close match is used; anything less is listed under **Needs a match**, where **Identify** lets you pick.
+
+Box art for ROMs comes from libretro. Steam, GOG, Hasheous, libretro and Wikipedia need no key. Add free **IGDB** and **SteamGridDB** keys under **Admin, Settings** for full console details and many more covers. Fields that someone has edited are never overwritten by a later lookup.
+
+## Security and transfers
+
+- HTTPS from the first start. The apps remember the server's certificate and refuse any other.
+- Passwords are stored with Argon2id, and API keys only as hashes. Each key can be revoked on its own.
+- Files travel in 8 MB pieces, each with a SHA-256. Small files are packed together, several connections run at once, every piece is checked on arrival, and both directions resume after a dropped connection or a restart.
+- Games are stored as ordinary files in the library folder, so you can always get at them without Alexandarr.
+
+Back up the `data` and `library` folders together.
+
+## Settings for the container
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ALEXANDARR_PORT` | `7667` | Port to listen on |
+| `ALEXANDARR_HOSTS` | | Names and addresses for the certificate it makes |
+| `ALEXANDARR_CERT`, `ALEXANDARR_KEY` | | Paths to your own certificate and key |
+| `ALEXANDARR_TLS` | `on` | `off` only behind a reverse proxy that adds HTTPS |
+| `ALEXANDARR_SECURE_COOKIE` | `off` | `on` behind such a proxy |
+| `ALEXANDARR_ADMIN_USER`, `ALEXANDARR_ADMIN_PASSWORD` | | Create the first admin without the setup code |
+| `ALEXANDARR_IGDB_CLIENT_ID`, `ALEXANDARR_IGDB_CLIENT_SECRET`, `ALEXANDARR_STEAMGRIDDB_KEY`, `ALEXANDARR_RAWG_KEY` | | Database keys, if you prefer not to use the page |
+| `ALEXANDARR_LOG` | `info` | `debug` for more detail |
+
+Forgotten admin password: `docker exec alexandarr alexandarr reset-password <username> <new password>`
+
+## API
+
+The full reference is in the app under your name, **API reference**, and as OpenAPI at `/api/v1/openapi.json`. Send a key as `Authorization: Bearer alx_…`.
+
+```sh
+curl -k -H "Authorization: Bearer $KEY" "https://nas.local:7667/api/v1/games?tags=Roguelike&sort=rating"
+curl -k -H "Authorization: Bearer $KEY" -OJ "https://nas.local:7667/api/v1/versions/1/archive.zip"
+```
+
+## Build and release
+
+Every push is built and tested by [GitHub Actions](.github/workflows/build.yml). A push to `main` also publishes a release with all three apps and the image.
+
+**Do this once, before you install the Android app:** run `bash scripts/android-signing.sh`. Android accepts an update only if it has the same signature as the installed app, so the repository needs a key of its own. Back up the `android-signing` folder it makes.
+
+| Folder | What | Work on it |
+| --- | --- | --- |
+| `server` | Rust server | `cargo test`, `cargo run` |
+| `ui` | Interface shared by the web page and all apps | `ALEXANDARR=https://nas.local:7667 npm run dev` |
+| `desktop` | Electron app | copy `ui/dist` to `desktop/ui`, then `npm test`, `npm start` |
+| `android` | Kotlin app | build `ui` first, then `./gradlew assembleDebug` |
+
+Build `ui` before `server`, which carries it inside its own file.

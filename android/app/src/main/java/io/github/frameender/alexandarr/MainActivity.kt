@@ -1,0 +1,185 @@
+package io.github.frameender.alexandarr
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.Base64
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+
+class MainActivity : Activity() {
+    private lateinit var web: WebView
+    private val app get() = application as App
+    private val pool = Executors.newCachedThreadPool()
+    private val results = ConcurrentHashMap<Int, SynchronousQueue<List<Uri>>>()
+    private val picks = ConcurrentHashMap<String, Triple<String, String, Long>>()
+    private var release: Updater.Release? = null
+    private var codes = 100
+
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
+        web = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#131A2A"))
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.textZoom = 100
+            webViewClient = Client()
+            webChromeClient = WebChromeClient()
+            addJavascriptInterface(Bridge(), "AlexNative")
+        }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0C111D")); addView(web, ViewGroup.LayoutParams(-1, -1)) }
+        root.setOnApplyWindowInsetsListener { v, i ->
+            if (Build.VERSION.SDK_INT >= 30) { val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()); v.setPadding(b.left, b.top, b.right, b.bottom) }
+            else @Suppress("DEPRECATION") v.setPadding(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom)
+            if (Build.VERSION.SDK_INT >= 30) WindowInsets.CONSUMED else @Suppress("DEPRECATION") i.consumeSystemWindowInsets()
+        }
+        setContentView(root)
+        app.listener = { event("transfers", app.transfers.list(app.config.current).toString()) }
+        web.loadUrl("https://$HOST/")
+        app.transfers.next()
+    }
+    override fun onDestroy() { app.listener = null; web.destroy(); pool.shutdown(); super.onDestroy() }
+    @Deprecated("Deprecated in Java") override fun onBackPressed() { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
+
+    private fun js(s: String) = runOnUiThread { if (!isDestroyed) web.evaluateJavascript(s, null) }
+    private fun event(ch: String, json: String) = js("window.__alxEvent&&__alxEvent('$ch',$json)")
+
+    /** The page never touches the network: its files come from the app, and /api goes to the chosen server. */
+    private inner class Client : WebViewClient() {
+        override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean { if (r.url.host == HOST) return false; external(r.url.toString()); return true }
+        private fun answer(status: Int, type: String, body: ByteArray, headers: Map<String, String> = emptyMap()) =
+            WebResourceResponse(type.substringBefore(';'), if (type.startsWith("text") || type.contains("json") || type.contains("svg")) "utf-8" else null, status, if (status < 400) "OK" else "Error", headers + ("X-Content-Type-Options" to "nosniff"), ByteArrayInputStream(body))
+        override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse {
+            if (r.url.host != HOST) return answer(403, "text/plain", ByteArray(0))
+            val path = r.url.encodedPath ?: "/"
+            if (path.startsWith("/api/")) {
+                val s = app.config.server(app.config.current) ?: return answer(502, "application/json", "{}".toByteArray())
+                return try {
+                    Net.send(s, Net.request(s, "GET", path + (r.url.encodedQuery?.let { "?$it" } ?: "")), 600).use { a -> answer(a.code, a.header("Content-Type") ?: "application/octet-stream", a.body!!.bytes(), a.header("Cache-Control")?.let { mapOf("Cache-Control" to it) } ?: emptyMap()) }
+                } catch (e: Exception) { answer(502, "application/json", JSONObject().put("error", JSONObject().put("code", "offline").put("message", Net.explain(e))).toString().toByteArray()) }
+            }
+            val name = path.trimStart('/').ifEmpty { "index.html" }
+            if (name.contains("..")) return answer(404, "text/plain", ByteArray(0))
+            return try {
+                var b = assets.open(if (name == "native.js") name else "ui/$name").use { it.readBytes() }
+                if (name == "index.html") b = String(b).replaceFirst("<head>", "<head><script src=\"./native.js\"></script>").toByteArray()
+                val type = when (name.substringAfterLast('.')) { "html" -> "text/html"; "js" -> "text/javascript"; "css" -> "text/css"; "svg" -> "image/svg+xml"; "woff2" -> "font/woff2"; else -> "application/octet-stream" }
+                answer(200, type, b, mapOf("Content-Security-Policy" to "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-src 'none'"))
+            } catch (_: java.io.IOException) { answer(404, "text/plain", ByteArray(0)) }
+        }
+    }
+
+    private inner class Bridge {
+        @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
+        @JavascriptInterface fun call(id: Int, fn: String, args: String) {
+            pool.execute {
+                val (ok, v) = try { true to (run(fn, JSONArray(args)) ?: "null") } catch (e: Throwable) { false to JSONObject.quote(Net.explain(e)) }
+                js("__alx($id,$ok,$v)")
+            }
+        }
+    }
+
+    private fun external(u: String) { if (u.startsWith("https://") || u.startsWith("http://")) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+
+    /** Opens a system picker and waits for the choice. Called off the main thread. */
+    private fun choose(i: Intent): Uri? {
+        val code = synchronized(this) { ++codes }
+        val q = SynchronousQueue<List<Uri>>()
+        results[code] = q
+        runOnUiThread { try { startActivityForResult(i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), code) } catch (_: android.content.ActivityNotFoundException) { pool.execute { q.put(emptyList()) } } }
+        return q.take().firstOrNull()
+    }
+    @Deprecated("Deprecated in Java") override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        val q = results.remove(code) ?: return
+        val u = data?.data?.takeIf { result == RESULT_OK }
+        if (u != null) runCatching { contentResolver.takePersistableUriPermission(u, data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) }
+        pool.execute { q.put(listOfNotNull(u)) }
+    }
+    private fun chooseDownloadDir(): Boolean { val u = choose(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) ?: return false; app.config.downloadDir = u.toString(); return true }
+    private fun askToNotify() { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) runOnUiThread { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1) } }
+
+    private fun settingsJson() = app.config.run { JSONObject().put("downloadDir", if (downloadDir.isEmpty()) "" else app.disk.label(downloadDir)).put("connections", connections).put("updateRepo", updateRepo).put("autoCheck", autoCheck).toString() }
+    private fun check(): Updater.Release = Updater.latest(app.config.updateRepo).also { release = it }
+
+    private fun run(fn: String, a: JSONArray): String? {
+        val c = app.config
+        when (fn) {
+            "request" -> {
+                val s = c.server(c.current) ?: throw Fatal("No server is chosen.")
+                val path = a.getString(1)
+                if (!path.startsWith("/api/v1/")) throw Fatal("Not allowed.")
+                val raw = a.optBoolean(3)
+                val body = if (a.isNull(2)) null else Net.bytes(if (raw) Base64.decode(a.getString(2), Base64.DEFAULT) else a.getString(2).toByteArray(), !raw)
+                return Net.send(s, Net.request(s, a.getString(0), path, body), 3600).use { JSONObject().put("status", it.code).put("body", it.body!!.string()).toString() }
+            }
+            "servers" -> return c.list().toString()
+            "probe" -> return Net.probe(a.getString(0)).toString()
+            "connect" -> {
+                val o = a.getJSONObject(0)
+                val url = o.getString("url")
+                val fp = o.optString("fingerprint")
+                val at = Server(url, fp, "")
+                val key = o.optString("apiKey").ifEmpty { Net.json(at, "POST", "/auth/login", JSONObject().put("username", o.optString("username")).put("password", o.optString("password")).put("want", "key").put("device", "${Build.MANUFACTURER} ${Build.MODEL}")).getString("api_key") }
+                val me = Net.json(Server(url, fp, key), "GET", "/me")
+                c.add(url, fp, key, Net.json(at, "GET", "/server").getString("name"), me.getString("username"))
+                app.transfers.next()
+            }
+            "useServer" -> { c.current = if (a.isNull(0)) null else a.getString(0); app.listener?.invoke() }
+            "forgetServer" -> c.forget(a.getString(0))
+            "pick" -> {
+                val u = choose(if (a.getString(0) == "folder") Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")) ?: return null
+                val l = app.disk.scan(u.toString())
+                val t = UUID.randomUUID().toString()
+                picks[t] = Triple(u.toString(), l.name, l.size)
+                return JSONObject().put("token", t).put("name", l.name).put("kind", if (l.folder) "folder" else "file").put("files", l.files.size).put("size", l.size).toString()
+            }
+            "startUpload" -> {
+                val o = a.getJSONObject(0)
+                val p = picks.remove(o.getString("token")) ?: throw Fatal("Choose the file or folder again.")
+                askToNotify()
+                val opts = JSONObject().put("title", o.optString("title")).put("label", o.optString("label")).put("platform", o.optString("platform")).put("game_id", o.opt("game_id") ?: JSONObject.NULL)
+                return JSONObject.quote(app.transfers.upload(c.current!!, p.first, p.second, p.third, o.optString("title"), opts))
+            }
+            "startDownload" -> {
+                val o = a.getJSONObject(0)
+                if (contentResolver.persistedUriPermissions.none { it.uri.toString() == c.downloadDir && it.isWritePermission } && !chooseDownloadDir()) throw Fatal("Choose a folder for downloads first.")
+                askToNotify()
+                return JSONObject.quote(app.transfers.download(c.current!!, o.getLong("version_id"), o.getLong("game_id"), o.getString("title"), c.downloadDir))
+            }
+            "transfers" -> return app.transfers.list(c.current).toString()
+            "transferAction" -> when (a.getString(1)) { "pause" -> app.transfers.pause(a.getString(0)); "resume" -> app.transfers.resume(a.getString(0)); "cancel", "remove" -> app.transfers.remove(a.getString(0)); "open" -> throw Fatal("It is in ${app.disk.label(c.downloadDir)}.") }
+            "settings" -> return settingsJson()
+            "setSettings" -> { val o = a.getJSONObject(0); if (o.has("connections")) c.connections = o.getInt("connections"); if (o.has("updateRepo")) { c.updateRepo = Updater.parse(o.getString("updateRepo")).url; release = null }; if (o.has("autoCheck")) c.autoCheck = o.getBoolean("autoCheck"); return settingsJson() }
+            "pickDownloadDir" -> { chooseDownloadDir(); return settingsJson() }
+            "checkUpdate" -> { val r = check(); return JSONObject().put("current", BuildConfig.VERSION_NAME).put("latest", r.version).put("available", Updater.newer(r.version, BuildConfig.VERSION_NAME)).put("notes", r.notes).put("page", r.page).toString() }
+            "installUpdate" -> Updater.install(this, release ?: check()) { event("progress", it.toString()) }
+            "openExternal" -> runOnUiThread { external(a.getString(0)) }
+            else -> throw Fatal("Not allowed.")
+        }
+        return null
+    }
+    companion object { const val HOST = "app.alexandarr.invalid" }
+}

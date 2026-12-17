@@ -1,0 +1,60 @@
+export type Role = 'admin' | 'mod' | 'user';
+export interface Me { id: number; username: string; role: Role; created_at: number; session: boolean }
+export interface Art { cover: string | null; hero: string | null; logo: string | null; header: string | null }
+export type ArtKind = keyof Art | 'screenshots';
+export interface Game {
+  id: number; title: string; platform: string; short_description: string; release_date: string; developer: string; publisher: string;
+  genres: string[]; tags: string[]; art: Art; screenshots: string[]; rating: number | null; size: number; downloads: number; status: string; meta_state: string; created_at: number;
+}
+export interface Version { id: number; label: string; kind: 'file' | 'folder'; name: string; size: number; file_count: number; uploader: string | null; created_at: number }
+export interface FullGame extends Game {
+  description: string; website: string; requirements: string; links: [string, string][]; features: string[]; locked: string[]; versions: Version[];
+  meta_note: string; provider: string | null; provider_id: string | null; uploader: string | null; can_edit: boolean; open_flags?: number; updated_at: number;
+}
+export interface Count { name: string; count: number; art?: string | null }
+export interface Home { total: number; featured: Game[]; recent: Game[]; popular: Game[]; top_rated: Game[]; for_you: { because: string[]; games: Game[] }; genres: Count[]; tags: Count[]; platforms: Count[] }
+export interface Page { total: number; page: number; per_page: number; games: Game[]; facets: { tags: Count[]; genres: Count[]; features: Count[]; platforms: Count[] } }
+export interface ServerInfo { name: string; version: string; setup_required: boolean; client_repo: string; edit_policy: string; platforms: string[] }
+
+export type TransferState = 'queued' | 'scanning' | 'running' | 'paused' | 'finishing' | 'done' | 'error';
+export interface Transfer {
+  id: string; dir: 'up' | 'down'; title: string; size: number; done: number; rate: number; state: TransferState; error?: string;
+  game_id?: number; version_id?: number; path?: string; at: number;
+}
+export interface Picked { token: string; name: string; kind: 'file' | 'folder'; files: number; size: number }
+export interface UploadOptions { token: string; title: string; label: string; platform: string; game_id: number | null }
+export interface Saved { id: string; url: string; name: string; username: string; fingerprint: string }
+export interface Probe { url: string; name: string; version: string; fingerprint: string; trusted: boolean; setup_required: boolean }
+export interface ClientSettings { downloadDir: string; connections: number; updateRepo: string; autoCheck: boolean }
+export interface UpdateInfo { current: string; latest: string; available: boolean; notes: string; page: string }
+
+/** What moves files. The web page, the desktop app and the Android app each provide one. */
+export interface Mover {
+  pick(kind: 'file' | 'folder'): Promise<Picked | null>;
+  startUpload(o: UploadOptions): Promise<string>;
+  transfers(): Promise<Transfer[]>;
+  onTransfers(cb: (t: Transfer[]) => void): () => void;
+  transferAction(id: string, action: 'pause' | 'resume' | 'cancel' | 'remove' | 'open'): Promise<void>;
+}
+
+/** The extra things an installed app can do. Absent on the web page. */
+export interface Native extends Mover {
+  platform: 'linux' | 'windows' | 'android';
+  version: string;
+  /** Android only: its web view can't see the body of a request it intercepts. */
+  request?(method: string, path: string, body: string | null, base64: boolean): Promise<{ status: number; body: string }>;
+  servers(): Promise<{ current: string | null; list: Saved[] }>;
+  probe(url: string): Promise<Probe>;
+  connect(o: { url: string; fingerprint: string; apiKey?: string; username?: string; password?: string }): Promise<void>;
+  useServer(id: string | null): Promise<void>;
+  forgetServer(id: string): Promise<void>;
+  startDownload(o: { version_id: number; game_id: number; title: string }): Promise<string>;
+  settings(): Promise<ClientSettings>;
+  setSettings(s: Partial<ClientSettings>): Promise<ClientSettings>;
+  pickDownloadDir(): Promise<ClientSettings>;
+  checkUpdate(): Promise<UpdateInfo>;
+  installUpdate(): Promise<void>;
+  onUpdateProgress(cb: (fraction: number) => void): () => void;
+  openExternal(url: string): void;
+}
+declare global { interface Window { alexandarr?: Native } }

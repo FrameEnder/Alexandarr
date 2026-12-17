@@ -1,0 +1,9 @@
+<resources>
+    <color name="deep">#0C111D</color>
+    <style name="Theme.Alexandarr" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/deep</item>
+        <item name="android:statusBarColor">@color/deep</item>
+        <item name="android:navigationBarColor">@color/deep</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

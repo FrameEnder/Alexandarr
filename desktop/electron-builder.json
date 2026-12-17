@@ -1,0 +1,11 @@
+{
+  "appId": "io.github.frameender.alexandarr",
+  "productName": "Alexandarr",
+  "directories": { "output": "dist", "buildResources": "build" },
+  "files": ["src/**/*", "ui/**/*", "package.json"],
+  "extraMetadata": {},
+  "publish": { "provider": "generic", "url": "https://github.com/FrameEnder/Alexandarr/releases/latest/download" },
+  "linux": { "target": "AppImage", "category": "Game", "artifactName": "Alexandarr.AppImage", "syncDesktopName": true, "synopsis": "Your game archive", "icon": "build/icon.png" },
+  "win": { "target": "nsis", "artifactName": "Alexandarr-Setup.exe", "icon": "build/icon.png" },
+  "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true, "differentialPackage": true }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "alexandarr",
+  "productName": "Alexandarr",
+  "version": "0.1.0",
+  "description": "Client for the Alexandarr game archive",
+  "author": "FrameEnder",
+  "homepage": "https://github.com/FrameEnder/Alexandarr",
+  "private": true,
+  "main": "src/main.js",
+  "desktopName": "alexandarr.desktop",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0"
+  }
+}

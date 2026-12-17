@@ -1,0 +1,22 @@
+services:
+  alexandarr:
+    image: ghcr.io/frameender/alexandarr:latest
+    container_name: alexandarr
+    restart: unless-stopped
+    ports:
+      - "7667:7667"
+    volumes:
+      # Accounts, artwork and the certificate. Put this on an SSD if you have one.
+      - ./data:/data
+      # The games. On a UGREEN NAS this can be a shared folder, such as /volume1/games/alexandarr
+      - ./library:/library
+    security_opt:
+      - no-new-privileges:true
+    # To run as a normal user, set its IDs and give it both folders above.
+    # user: "1000:10"
+    environment:
+      # Names and addresses to put in the certificate the server makes for itself (first start only).
+      ALEXANDARR_HOSTS: "nas.local,192.168.1.10"
+      # Behind a reverse proxy that already adds HTTPS, use these two instead of the server's own.
+      # ALEXANDARR_TLS: "off"
+      # ALEXANDARR_SECURE_COOKIE: "on"

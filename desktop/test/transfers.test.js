@@ -1,0 +1,120 @@
+'use strict';
+// Runs against a real server: ALEXANDARR_BIN points at the binary.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert');
+const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { Engine, safePath } = require('../src/transfers');
+const { call, probe } = require('../src/net');
+
+const BIN = process.env.ALEXANDARR_BIN ?? path.join(__dirname, '../../server/target/debug/alexandarr');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alx-'));
+let child, server, port;
+const boot = async () => {
+  child = spawn(BIN, { env: { ...process.env, ALEXANDARR_DATA: path.join(dir, 'data'), ALEXANDARR_LIBRARY: path.join(dir, 'lib'), ALEXANDARR_PORT: String(port), ALEXANDARR_ADMIN_USER: 'bob', ALEXANDARR_ADMIN_PASSWORD: 'correct-horse', ALEXANDARR_LOG: 'error' }, stdio: 'ignore' });
+  for (let i = 0; i < 100; i++) { try { return await probe(`127.0.0.1:${port}`); } catch { await new Promise((r) => setTimeout(r, 100)); } }
+  throw new Error('server did not start');
+};
+const stop = () => new Promise((r) => { child.once('exit', r); child.kill('SIGKILL'); });
+before(async () => {
+  port = await new Promise((r) => { const s = net.createServer().listen(0, () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const p = await boot();
+  assert.equal(p.trusted, false);
+  server = { url: p.url, fingerprint: p.fingerprint };
+  server.key = (await call(server, 'POST', '/auth/login', { username: 'bob', password: 'correct-horse', want: 'key' })).api_key;
+});
+after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+const engine = (n, o = {}) => new Engine({ dir: path.join(dir, n), getServer: () => server, ...o });
+const settle = (e, id, want = 'done') => new Promise((ok, no) => {
+  const f = () => { const t = e.list().find((x) => x.id === id); if (t?.state === want) { clearInterval(i); ok(t); } else if (t?.state === 'error') { clearInterval(i); no(new Error(t.error)); } };
+  const i = setInterval(f, 20);
+});
+const tree = (root, rel = '') => fs.readdirSync(path.join(root, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1)).flatMap((e) => { const r = path.join(rel, e.name); return e.isDirectory() ? [[`${r}/`], ...tree(root, r)] : [[r, crypto.createHash('sha256').update(fs.readFileSync(path.join(root, r))).digest('hex'), fs.statSync(path.join(root, r)).mode & 0o111 ? 'x' : '']]; });
+
+function makeGame(name, big) {
+  const g = path.join(dir, name);
+  fs.mkdirSync(path.join(g, 'data/levels'), { recursive: true });
+  fs.mkdirSync(path.join(g, 'empty folder'));
+  fs.writeFileSync(path.join(g, 'run.sh'), '#!/bin/sh\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(g, 'zero.bin'), '');
+  fs.writeFileSync(path.join(g, 'data/big.pak'), crypto.randomBytes(big));
+  for (let i = 0; i < 3000; i++) fs.writeFileSync(path.join(g, 'data/levels', `niveau é ${i}.dat`), crypto.randomBytes(i % 700));
+  return g;
+}
+
+let version, source;
+test('a folder goes up and comes back the same', async () => {
+  source = makeGame('Test Quest', 90e6);
+  const e = engine('a');
+  const up = await settle(e, e.upload({ server: 's', source, title: '' }));
+  version = up.version_id;
+  const t = performance.now();
+  const down = await settle(e, e.download({ server: 's', version_id: version, game_id: up.game_id, title: 'Test Quest', target: path.join(dir, 'out') }));
+  console.log(`download: ${(down.size / 1e3 / (performance.now() - t)).toFixed(0)} MB/s on this machine, debug server`);
+  assert.deepEqual(tree(down.path), tree(source));
+  assert.equal(path.basename(down.path), 'Test Quest');
+  assert.equal(fs.readdirSync(path.join(dir, 'out')).filter((f) => f.endsWith('.alxpart')).length, 0);
+});
+
+test('an upload survives the server being killed, and the app restarting', async () => {
+  const src = makeGame('Second Quest', 120e6);
+  const a = engine('b', { connections: 2 });
+  const id = a.upload({ server: 's', source: src, title: '' });
+  while ((a.list()[0]?.done ?? 0) < 30e6) await new Promise((r) => setTimeout(r, 5));
+  await stop();
+  await boot();
+  await a.act(id, 'pause');
+  const b = engine('b');
+  assert.equal(b.list()[0].state, 'paused');
+  await b.act(id, 'resume');
+  const up = await settle(b, id);
+  const r = await call(server, 'POST', `/versions/${up.version_id}/verify`);
+  assert.deepEqual(r, { ok: true, damaged: [] });
+});
+
+test('a download resumes, and repairs pieces damaged on disk', async () => {
+  const a = engine('c', { connections: 1 });
+  const id = a.download({ server: 's', version_id: version, game_id: 1, title: 'x', target: path.join(dir, 'out2') });
+  while ((a.list()[0]?.done ?? 0) < 35e6) await new Promise((r) => setTimeout(r, 2));
+  await a.act(id, 'pause');
+  const part = path.join(dir, 'out2', fs.readdirSync(path.join(dir, 'out2'))[0]);
+  const h = fs.openSync(path.join(part, 'data/big.pak'), 'r+');
+  fs.writeSync(h, Buffer.from('damage'), 0, 6, 100);
+  fs.closeSync(h);
+  const b = engine('c');
+  await b.act(id, 'resume');
+  assert.deepEqual(tree((await settle(b, id)).path), tree(source));
+});
+
+test('damage on the server is noticed, not saved', async () => {
+  const root = fs.readdirSync(path.join(dir, 'lib')).find((f) => f.startsWith('Test Quest'));
+  const f = path.join(dir, 'lib', root, 'data/big.pak');
+  const h = fs.openSync(f, 'r+');
+  const was = Buffer.alloc(4); fs.readSync(h, was, 0, 4, 20e6); fs.writeSync(h, Buffer.from('oops'), 0, 4, 20e6);
+  const r = await call(server, 'POST', `/versions/${version}/verify`);
+  assert.deepEqual(r.damaged, ['data/big.pak']);
+  fs.writeSync(h, was, 0, 4, 20e6); fs.closeSync(h);
+});
+
+test('cancelling cleans up both ends', async () => {
+  const e = engine('d');
+  const id = e.download({ server: 's', version_id: version, game_id: 1, title: 'x', target: path.join(dir, 'out3') });
+  while (!(e.list()[0]?.done > 0)) await new Promise((r) => setTimeout(r, 2));
+  await e.act(id, 'cancel');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'out3')), []);
+});
+
+test('a different certificate is refused before the key is sent', async () => {
+  const bad = { ...server, fingerprint: server.fingerprint.replace(/^../, server.fingerprint.startsWith('00') ? '11' : '00') };
+  await assert.rejects(call(bad, 'GET', '/me'), { code: 'PIN' });
+});
+
+test('unsafe paths from a server are refused', () => {
+  for (const p of ['../x', '/etc/passwd', 'a/../../x', '', 'a//b', '..\\x']) assert.throws(() => safePath('/tmp/root', p), p);
+  assert.equal(safePath('/tmp/root', 'a/b.txt'), path.resolve('/tmp/root/a/b.txt'));
+});

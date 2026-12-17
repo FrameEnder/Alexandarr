@@ -1,0 +1,168 @@
+'use strict';
+const { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, safeStorage, shell } = require('electron');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const http = require('./net');
+const update = require('./update');
+const { scan } = require('./transfers');
+
+if (!app.requestSingleInstanceLock()) app.quit();
+protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+
+// ---- What the app remembers ----
+const file = () => path.join(app.getPath('userData'), 'config.json');
+let cfg;
+function load() {
+  try { cfg = JSON.parse(fs.readFileSync(file())); } catch { cfg = {}; }
+  cfg = { servers: {}, current: null, downloadDir: path.join(app.getPath('downloads'), 'Alexandarr'), connections: 6, updateRepo: update.DEFAULT, autoCheck: true, ...cfg };
+}
+function save() { fs.mkdirSync(path.dirname(file()), { recursive: true }); fs.writeFileSync(`${file()}.tmp`, JSON.stringify(cfg, null, 2), { mode: 0o600 }); fs.renameSync(`${file()}.tmp`, file()); }
+// Keys are kept with the system's keychain where there is one.
+const lock = (k) => (safeStorage.isEncryptionAvailable() ? { enc: safeStorage.encryptString(k).toString('base64') } : { raw: k });
+const unlock = (s) => { try { return s.enc ? safeStorage.decryptString(Buffer.from(s.enc, 'base64')) : s.raw; } catch { return ''; } };
+const reach = (id) => { const s = cfg.servers[id]; return s && { url: s.url, fingerprint: s.fingerprint, key: unlock(s.key) }; };
+const reachAll = () => Object.fromEntries(Object.keys(cfg.servers).map((id) => [id, reach(id)]));
+
+// ---- The transfer thread ----
+let worker, win, transfers = [], seq = 0, quitting = false;
+const waiting = new Map();
+const engine = (fn, ...args) => new Promise((ok, no) => { const id = ++seq; waiting.set(id, [ok, no]); worker.postMessage({ id, fn, args }); });
+// Game pages belong to one server, so links are kept only for the current one.
+const view = (l) => l.map(({ server, ...t }) => (server === cfg.current ? t : { ...t, game_id: undefined, version_id: undefined }));
+function startWorker() {
+  worker = new Worker(path.join(__dirname, 'worker.js'), { workerData: { dir: path.join(app.getPath('userData'), 'transfers'), servers: reachAll(), connections: cfg.connections } });
+  worker.on('message', (m) => {
+    if (m.event === 'change') { transfers = m.list; win?.webContents.send('transfers', view(transfers)); const live = transfers.filter((t) => t.state === 'running'); win?.setProgressBar(live.length ? live.reduce((a, t) => a + t.done, 0) / Math.max(1, live.reduce((a, t) => a + t.size, 0)) : -1); return; }
+    if (m.event === 'done') { if (!win?.isFocused() && Notification.isSupported()) new Notification({ title: m.title, body: m.dir === 'up' ? 'Upload finished' : 'Download finished' }).show(); return; }
+    const w = waiting.get(m.id);
+    waiting.delete(m.id);
+    if (w) m.error ? w[0](Promise.reject(new Error(m.error))) : w[0](m.v);
+  });
+  void engine('list').then((l) => { transfers = l; }).then(() => engine('next'));
+}
+
+// ---- What the page may ask for ----
+const picks = new Map();
+let release;
+const api = {
+  servers: () => ({ current: cfg.current, list: Object.entries(cfg.servers).map(([id, s]) => ({ id, url: s.url, name: s.name, username: s.username, fingerprint: s.fingerprint })) }),
+  probe: (url) => http.probe(String(url)),
+  async connect({ url, fingerprint, apiKey, username, password }) {
+    const origin = new URL(url).origin, fp = String(fingerprint ?? '');
+    const at = { url: origin, fingerprint: fp };
+    const key = apiKey ? String(apiKey) : (await http.call(at, 'POST', '/auth/login', { username, password, want: 'key', device: os.hostname() })).api_key;
+    const me = await http.call({ ...at, key }, 'GET', '/me');
+    const info = await http.call(at, 'GET', '/server');
+    const id = Object.keys(cfg.servers).find((k) => cfg.servers[k].url === origin && cfg.servers[k].username === me.username) ?? crypto.randomUUID();
+    cfg.servers[id] = { url: origin, fingerprint: fp, name: info.name, username: me.username, key: lock(key) };
+    cfg.current = id; save();
+    await engine('servers', reachAll()); await engine('next');
+  },
+  async useServer(id) { cfg.current = id && cfg.servers[id] ? id : null; save(); win.webContents.send('transfers', view(transfers)); },
+  async forgetServer(id) { delete cfg.servers[id]; if (cfg.current === id) cfg.current = null; save(); await engine('servers', reachAll()); },
+  async pick(kind) {
+    const r = await dialog.showOpenDialog(win, { title: kind === 'folder' ? 'Choose a game folder' : 'Choose a file', properties: [kind === 'folder' ? 'openDirectory' : 'openFile', 'showHiddenFiles'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const s = await scan(r.filePaths[0]), token = crypto.randomUUID();
+    picks.set(token, { source: r.filePaths[0], size: s.size });
+    return { token, name: s.name, kind: s.kind, files: s.files.length, size: s.size };
+  },
+  startUpload(o) { const p = picks.get(o.token); if (!p) throw new Error('Choose the file or folder again.'); picks.delete(o.token); return engine('upload', { server: cfg.current, source: p.source, size: p.size, title: String(o.title || ''), label: String(o.label || ''), platform: String(o.platform || ''), game_id: o.game_id ?? null }); },
+  startDownload: (o) => engine('download', { server: cfg.current, version_id: Number(o.version_id), game_id: Number(o.game_id), title: String(o.title), target: cfg.downloadDir }),
+  transfers: () => view(transfers),
+  async transferAction(id, action) {
+    if (action !== 'open') return engine('act', id, action);
+    const t = transfers.find((x) => x.id === id);
+    if (!t?.path || !fs.existsSync(t.path)) throw new Error('That folder has been moved or deleted.');
+    const e = await shell.openPath(t.path);
+    if (e) throw new Error(e);
+  },
+  settings: () => ({ downloadDir: cfg.downloadDir, connections: cfg.connections, updateRepo: cfg.updateRepo, autoCheck: cfg.autoCheck }),
+  async setSettings(s) {
+    if (s.connections !== undefined) { cfg.connections = Math.max(1, Math.min(16, Number(s.connections) || 6)); await engine('connections', cfg.connections); }
+    if (s.updateRepo !== undefined) { cfg.updateRepo = update.repoUrl(update.parseRepo(s.updateRepo)); release = undefined; }
+    if (s.autoCheck !== undefined) cfg.autoCheck = !!s.autoCheck;
+    save(); return api.settings();
+  },
+  async pickDownloadDir() { const r = await dialog.showOpenDialog(win, { title: 'Choose where downloads go', defaultPath: cfg.downloadDir, properties: ['openDirectory', 'createDirectory'] }); if (!r.canceled && r.filePaths[0]) { cfg.downloadDir = r.filePaths[0]; save(); } return api.settings(); },
+  async checkUpdate() { release = await update.latest(cfg.updateRepo, net.fetch); return { current: app.getVersion(), latest: release.version, available: update.newer(release.version, app.getVersion()), notes: release.notes, page: release.page }; },
+  async installUpdate() {
+    if (!release) await api.checkUpdate();
+    const can = app.isPackaged && (process.platform === 'win32' || process.env.APPIMAGE);
+    if (!can) { await shell.openExternal(release.page); return; }
+    const { autoUpdater } = require('electron-updater');
+    autoUpdater.autoDownload = false; autoUpdater.autoInstallOnAppQuit = false; autoUpdater.logger = null;
+    autoUpdater.setFeedURL({ provider: 'generic', url: release.files });
+    autoUpdater.removeAllListeners('download-progress'); autoUpdater.removeAllListeners('error');
+    autoUpdater.on('error', () => {}); // the calls below report it
+    autoUpdater.on('download-progress', (p) => win?.webContents.send('update-progress', p.percent / 100));
+    const r = await autoUpdater.checkForUpdates();
+    if (!r?.isUpdateAvailable) throw new Error("That release has no newer version for this system.");
+    await autoUpdater.downloadUpdate();
+    quitting = true;
+    await engine('stop');
+    setImmediate(() => autoUpdater.quitAndInstall(false, true));
+  },
+  openExternal(u) { if (/^https?:\/\//i.test(u)) return shell.openExternal(u); },
+};
+
+const ours = (e) => e.senderFrame && e.senderFrame === win?.webContents.mainFrame && e.senderFrame.url.startsWith('app://ui/');
+ipcMain.on('info', (e) => { e.returnValue = { platform: process.platform === 'win32' ? 'windows' : 'linux', version: app.getVersion() }; });
+ipcMain.handle('call', async (e, fn, args) => {
+  if (!ours(e) || !Object.hasOwn(api, fn)) return { error: 'Not allowed.' };
+  try { return { value: await api[fn](...args) }; } catch (x) { return { error: x.message }; }
+});
+
+// ---- The page. Its /api requests go to the current server, with the key added here and never in the page. ----
+const UI = path.join(__dirname, '..', 'ui');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
+const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+async function serve(req) {
+  const u = new URL(req.url);
+  if (u.host !== 'ui') return new Response(null, { status: 404 });
+  if (u.pathname.startsWith('/api/')) {
+    const fail = (status, code, message) => Response.json({ error: { code, message } }, { status });
+    const s = reach(cfg.current);
+    if (!s) return fail(502, 'no_server', 'No server is chosen.');
+    try {
+      const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : Buffer.from(await req.arrayBuffer());
+      const r = await http.request(s, req.method, u.pathname + u.search, { body, headers: body?.length ? { 'content-type': req.headers.get('content-type') ?? 'application/octet-stream' } : {}, sockets: 12, timeout: 3600000 });
+      const data = await http.readAll(r, 256 << 20);
+      const h = { 'content-type': r.headers['content-type'] ?? 'application/octet-stream', 'x-content-type-options': 'nosniff' };
+      if (r.headers['cache-control']) h['cache-control'] = r.headers['cache-control'];
+      return new Response(data.length ? data : null, { status: r.statusCode, headers: h });
+    } catch (e) { return fail(502, e.code === 'PIN' ? 'certificate' : 'offline', e.code === 'PIN' ? e.message : "The server isn't answering. Check that it's running and that this computer can reach it."); }
+  }
+  const rel = path.normalize(decodeURIComponent(u.pathname)).replace(/^[/\\]+/, '') || 'index.html', full = path.join(UI, rel);
+  if (!full.startsWith(UI + path.sep)) return new Response(null, { status: 404 });
+  try { return new Response(await fs.promises.readFile(full), { headers: { 'content-type': TYPES[path.extname(full)] ?? 'application/octet-stream', 'content-security-policy': CSP } }); } catch { return new Response(null, { status: 404 }); }
+}
+
+function open() {
+  win = new BrowserWindow({ width: cfg.width ?? 1320, height: cfg.height ?? 860, minWidth: 380, minHeight: 500, backgroundColor: '#131a2a', title: 'Alexandarr', icon: path.join(__dirname, '..', 'build', 'icon.png'), autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  win.setMenuBarVisibility(false);
+  win.webContents.setWindowOpenHandler(({ url }) => { api.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://ui/')) { e.preventDefault(); api.openExternal(url); } });
+  win.on('close', (e) => {
+    const [w, h] = win.getContentSize(); cfg.width = w; cfg.height = h; save();
+    const live = transfers.filter((t) => ['queued', 'scanning', 'running', 'finishing'].includes(t.state)).length;
+    if (!live || quitting) return;
+    if (dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Keep going', 'Quit'], defaultId: 0, cancelId: 0, message: `${live === 1 ? 'A transfer is' : `${live} transfers are`} still running.`, detail: 'If you quit now, it carries on from the same place next time.' }) === 0) e.preventDefault(); else quitting = true;
+  });
+  win.on('closed', () => { win = null; });
+  void win.loadURL('app://ui/');
+}
+
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on('window-all-closed', () => app.quit());
+app.on('web-contents-created', (_e, c) => c.session.setPermissionRequestHandler((_w, p, ok) => ok(p === 'clipboard-sanitized-write')));
+void app.whenReady().then(() => {
+  if (process.platform === 'win32') app.setAppUserModelId('io.github.frameender.alexandarr');
+  load();
+  protocol.handle('app', serve);
+  startWorker();
+  open();
+});

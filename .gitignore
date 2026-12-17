@@ -1,0 +1,11 @@
+target/
+node_modules/
+dist/
+build/
+!desktop/build/
+desktop/ui/
+.gradle/
+local.properties
+*.keystore
+*.p12
+android-signing/

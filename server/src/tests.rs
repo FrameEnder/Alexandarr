@@ -1,0 +1,227 @@
+use super::*;
+use axum::{body::Body, extract::ConnectInfo, http::Request};
+use http_body_util::BodyExt;
+use tower_service::Service;
+
+struct T { app: App, r: Router, _rx: tokio::sync::mpsc::UnboundedReceiver<i64>, dir: PathBuf }
+impl Drop for T { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
+
+fn start() -> T {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = std::env::temp_dir().join(format!("alx-{}", auth::random_token(10)));
+    let cfg = Config { data: dir.join("data"), library: dir.join("library"), port: 0, tls: false, secure_cookie: false };
+    let (app, rx) = open(cfg, String::new()).unwrap();
+    T { r: router(app.clone()), app, _rx: rx, dir }
+}
+
+impl T {
+    async fn raw(&mut self, m: &str, p: &str, key: &str, body: Vec<u8>, ct: &str) -> (u16, axum::http::HeaderMap, Vec<u8>) {
+        let mut q = Request::builder().method(m).uri(format!("/api/v1{p}")).header("content-type", ct);
+        if !key.is_empty() { q = q.header("authorization", format!("Bearer {key}")); }
+        let mut q = q.body(Body::from(body)).unwrap();
+        q.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
+        let r = self.r.call(q).await.unwrap();
+        let (s, h) = (r.status().as_u16(), r.headers().clone());
+        (s, h, r.into_body().collect().await.unwrap().to_bytes().to_vec())
+    }
+    async fn j(&mut self, m: &str, p: &str, key: &str, b: Value) -> (u16, Value) {
+        let body = if b.is_null() { vec![] } else { b.to_string().into_bytes() };
+        let (s, _, b) = self.raw(m, p, key, body, "application/json").await;
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+    fn user(&self, name: &str, role: &str) -> String {
+        let id = auth::create_user(&self.app, name, "x", role, false).unwrap();
+        auth::issue_key(&self.app, id, "key", "t", None).unwrap().1
+    }
+    async fn upload(&mut self, key: &str, name: &str, files: &[(&str, Vec<u8>)]) -> i64 {
+        let list: Vec<Value> = files.iter().map(|f| json!({"path": f.0, "size": f.1.len()})).collect();
+        let (s, u) = self.j("POST", "/uploads", key, json!({"name": name, "kind": "folder", "files": list, "dirs": ["empty/dir"]})).await;
+        assert_eq!(s, 201, "{u}");
+        let id = u["id"].as_str().unwrap().to_string();
+        let mut body = vec![];
+        for (i, f) in files.iter().enumerate() { for (c, part) in f.1.chunks(files::CHUNK as usize).enumerate() { body.extend(files::frame_header(i as u32, c as u32, part.len() as u32, &files::sha256(part))); body.extend(part); } }
+        let (s, _, b) = self.raw("POST", &format!("/uploads/{id}/chunks"), key, body, "application/octet-stream").await;
+        assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+        let (s, d) = self.j("POST", &format!("/uploads/{id}/complete"), key, Value::Null).await;
+        assert_eq!(s, 200, "{d}");
+        d["game_id"].as_i64().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn every_route_is_documented_and_served() {
+    let mut t = start();
+    let k = t.user("root", "admin");
+    for e in apidoc::API {
+        let p = e.path.replace("{hash}", &"0".repeat(64)).replace("{kind}", "nope").replace("{name}", "nope").replace("{id}", "999").replace("{rev}", "1").replace("{index}", "0");
+        let (s, _, b) = t.raw(e.method, &p, if e.path == "/auth/logout" { "bad" } else { &k }, b"{}".to_vec(), "application/json").await;
+        let b = String::from_utf8_lossy(&b);
+        assert!(s != 405 && !b.contains("That address"), "{} {} -> {s} {b}", e.method, e.path);
+        // Without a key, everything but the public routes is closed.
+        if e.who != "anyone" { assert_eq!(t.raw(e.method, &p, "", b"{}".to_vec(), "application/json").await.0, 401, "{} {}", e.method, e.path); }
+    }
+    let src = include_str!("main.rs");
+    let routes = regex::Regex::new(r#"\.route\("([^"]+)""#).unwrap();
+    for c in routes.captures_iter(src) { if !c[1].contains('\\') { assert!(apidoc::API.iter().any(|e| e.path == &c[1]), "{} is not documented", &c[1]); } }
+    for e in apidoc::API { for b in [e.body, e.reply] { if !b.is_empty() && !b.starts_with('(') { serde_json::from_str::<Value>(b).unwrap_or_else(|x| panic!("{}: {x}", e.path)); } } }
+}
+
+#[tokio::test]
+async fn roles_are_enforced() {
+    let mut t = start();
+    let (a, m, u) = (t.user("root", "admin"), t.user("mia", "mod"), t.user("sam", "user"));
+    let g = t.upload(&u, "Example Quest", &[("game.exe", vec![1; 100])]).await;
+    for e in apidoc::API.iter().filter(|e| e.who == "admin" || e.who == "mod") {
+        let p = e.path.replace("{name}", "steam").replace("{id}", "1");
+        let body: Value = serde_json::from_str(e.body).unwrap_or(json!({}));
+        assert_eq!(t.j(e.method, &p, &u, body.clone()).await.0, 403, "user on {} {}", e.method, e.path);
+        if e.who == "admin" { assert_eq!(t.j(e.method, &p, &m, body).await.0, 403, "mod on {} {}", e.method, e.path); }
+    }
+    // Mod flags, admin hides, users lose sight of it.
+    let (s, f) = t.j("POST", &format!("/games/{g}/flags"), &m, json!({"reason": "broken", "note": "stops at 40%"})).await;
+    assert_eq!(s, 200);
+    assert_eq!(t.j("POST", &format!("/games/{g}/flags"), &m, json!({"reason": "broken"})).await.0, 409);
+    assert_eq!(t.j("POST", &format!("/flags/{}/resolve", f["id"]), &a, json!({"action": "hide", "suspend_uploader": true})).await.0, 200);
+    assert_eq!(t.j("GET", &format!("/games/{g}"), &m, Value::Null).await.0, 404);
+    assert_eq!(t.j("GET", "/versions/1/manifest", &m, Value::Null).await.0, 404);
+    assert_eq!(t.j("GET", &format!("/games/{g}"), &a, Value::Null).await.0, 200);
+    assert_eq!(t.j("GET", "/me", &u, Value::Null).await.0, 403, "suspended account still works");
+    // The only admin can't lock everyone out.
+    assert_eq!(t.j("PATCH", "/admin/users/1", &a, json!({"role": "user"})).await.0, 409);
+    assert_eq!(t.j("PATCH", "/admin/users/1", &a, json!({"disabled": true})).await.0, 409);
+}
+
+#[tokio::test]
+async fn transfers_are_exact() {
+    let mut t = start();
+    let k = t.user("sam", "user");
+    let big: Vec<u8> = (0..files::CHUNK as usize + 12345).map(|i| (i * 31 % 251) as u8).collect();
+    let files = [("bin/game.exe", big.clone()), ("empty.txt", vec![]), ("data/Ünï.pak", vec![7; 10])];
+    t.upload(&k, "Example_Quest_v1.2.3", &files).await;
+    let (_, g) = t.j("GET", "/games/1", &k, Value::Null).await;
+    assert_eq!(g["title"], "Example Quest");
+    assert_eq!(g["versions"][0]["label"], "v1.2.3");
+    let (_, m) = t.j("GET", "/versions/1/manifest?start=1", &k, Value::Null).await;
+    assert_eq!(m["files"].as_array().unwrap().len(), 3);
+    assert_eq!(m["dirs"], json!(["empty/dir"]));
+    let (s, h, b) = t.raw("POST", "/versions/1/chunks", &k, br#"{"chunks":[[0,1],[2,0],[0,0]]}"#.to_vec(), "application/json").await;
+    assert_eq!(s, 200);
+    assert_eq!(h["content-length"], b.len().to_string());
+    let tail = &big[files::CHUNK as usize..];
+    assert_eq!(&b[12..44], files::sha256(tail));
+    assert_eq!(&b[44..44 + tail.len()], tail);
+    // Range
+    let mut q = Request::get("/api/v1/versions/1/files/0").header("authorization", format!("Bearer {k}")).header("range", "bytes=8388600-8388615").body(Body::empty()).unwrap();
+    q.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
+    let r = t.r.call(q).await.unwrap();
+    assert_eq!(r.status(), 206);
+    assert_eq!(r.into_body().collect().await.unwrap().to_bytes(), &big[8388600..8388616]);
+    // ZIP opens, is the promised length and holds the same bytes.
+    let (_, h, z) = t.raw("GET", "/versions/1/archive.zip", &k, vec![], "").await;
+    assert_eq!(h["content-length"], z.len().to_string());
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(z)).unwrap();
+    for (p, d) in &files { let mut o = vec![]; std::io::Read::read_to_end(&mut z.by_name(&format!("Example_Quest_v1.2.3/{p}")).unwrap(), &mut o).unwrap(); assert_eq!(&o, d, "{p}"); }
+    // One person, one day, one download.
+    assert_eq!(t.j("GET", "/games/1", &k, Value::Null).await.1["downloads"], 1);
+}
+
+#[tokio::test]
+async fn bad_uploads_are_refused() {
+    let mut t = start();
+    let (k, other) = (t.user("sam", "user"), t.user("eve", "user"));
+    for p in ["../x", "/etc/x", "a/../../x", "C:\\x"] { assert_eq!(t.j("POST", "/uploads", &k, json!({"name": "x", "kind": "folder", "files": [{"path": p, "size": 1}]})).await.0, 400, "{p}"); }
+    assert_eq!(t.j("POST", "/uploads", &k, json!({"name": "../x", "kind": "folder", "files": [{"path": "a", "size": 1}]})).await.0, 400);
+    assert_eq!(t.j("POST", "/uploads", &k, json!({"name": "x", "kind": "folder", "files": [{"path": "a", "size": 1}, {"path": "a/b", "size": 1}]})).await.0, 400);
+    assert_eq!(t.j("POST", "/uploads", &k, json!({"name": "x", "kind": "folder", "files": [{"path": "a", "size": 1u64 << 43}]})).await.0, 507);
+    let (_, u) = t.j("POST", "/uploads", &k, json!({"name": "x", "kind": "folder", "files": [{"path": "a", "size": 3}, {"path": "b", "size": 3}]})).await;
+    let id = u["id"].as_str().unwrap().to_string();
+    assert_eq!(t.j("GET", &format!("/uploads/{id}"), &other, Value::Null).await.0, 404);
+    // A damaged chunk is reported, a good one beside it is kept, and finishing is refused.
+    let mut body = files::frame_header(0, 0, 3, &files::sha256(b"abc")).to_vec();
+    body.extend(b"abX");
+    body.extend(files::frame_header(1, 0, 3, &files::sha256(b"def")));
+    body.extend(b"def");
+    let (_, _, r) = t.raw("POST", &format!("/uploads/{id}/chunks"), &k, body, "").await;
+    assert_eq!(serde_json::from_slice::<Value>(&r).unwrap(), json!({"stored": 1, "bad": [[0, 0]]}));
+    assert_eq!(t.j("GET", &format!("/uploads/{id}"), &k, Value::Null).await.1["have"], json!([[1, 0, 1]]));
+    assert_eq!(t.j("POST", &format!("/uploads/{id}/complete"), &k, Value::Null).await.1["error"]["code"], "incomplete");
+    // After a restart, a chunk that never reached the disk is asked for again.
+    t.app.checked_uploads.lock().clear();
+    std::fs::write(t.dir.join("library/.incoming").join(&id).join("b"), b"zzz").unwrap();
+    let (_, r) = t.j("GET", &format!("/uploads/{id}"), &k, Value::Null).await;
+    assert_eq!((r["have"].clone(), r["received"].clone()), (json!([]), json!(0)));
+    assert_eq!(t.j("DELETE", &format!("/uploads/{id}"), &k, Value::Null).await.0, 200);
+    assert!(!t.dir.join("library/.incoming").join(&id).exists());
+}
+
+#[tokio::test]
+async fn editing_searching_and_undo() {
+    let mut t = start();
+    let (k, o) = (t.user("sam", "user"), t.user("eve", "user"));
+    let a = t.upload(&k, "Silver Harbor", &[("a", vec![1])]).await;
+    let b = t.upload(&k, "Silver Harbor 2", &[("a", vec![1])]).await;
+    let (s, g) = t.j("PATCH", &format!("/games/{a}"), &o, json!({"tags": ["Sailing", "Co-op"], "genres": ["Adventure"], "short_description": "Trade, sail, repeat."})).await;
+    assert_eq!(s, 200, "{g}");
+    assert_eq!(g["locked"], json!(["genres", "short_description", "tags"]));
+    t.j("PATCH", &format!("/games/{b}"), &o, json!({"tags": ["Sailing"]})).await;
+    let ids = |v: &Value| v["games"].as_array().unwrap().iter().map(|g| g["id"].as_i64().unwrap()).collect::<Vec<_>>();
+    assert_eq!(ids(&t.j("GET", "/games?q=silv&sort=title", &k, Value::Null).await.1), [a, b]);
+    assert_eq!(ids(&t.j("GET", "/games?tags=sailing,Co-op", &k, Value::Null).await.1), [a]);
+    assert_eq!(ids(&t.j("GET", "/games?q=harbr", &k, Value::Null).await.1).len(), 2, "spelling slip");
+    assert!(ids(&t.j("GET", "/games?q=zzzzqq", &k, Value::Null).await.1).is_empty());
+    assert_eq!(t.j("GET", "/games?q=%22%27%3B--*(", &k, Value::Null).await.0, 200);
+    assert_eq!(ids(&json!({"games": t.j("GET", &format!("/games/{a}/related"), &k, Value::Null).await.1})), [b]);
+    assert_eq!(t.j("GET", "/home", &k, Value::Null).await.1["total"], 2);
+    assert_eq!(t.j("GET", "/games/suggest?q=sail", &k, Value::Null).await.1["tags"][0]["count"], 2);
+    let (_, h) = t.j("GET", &format!("/games/{a}/history"), &k, Value::Null).await;
+    let (_, g) = t.j("POST", &format!("/games/{a}/history/{}/restore", h[0]["id"]), &k, Value::Null).await;
+    assert_eq!((g["tags"].clone(), g["locked"].clone()), (json!([]), json!([])));
+    assert_eq!(t.j("PATCH", &format!("/games/{a}"), &k, json!({"website": "javascript:alert(1)"})).await.0, 400);
+    assert_eq!(t.j("PATCH", &format!("/games/{a}"), &k, json!({"uploader_id": 1})).await.0, 400);
+    t.app.settings.write().edit_policy = "uploader".into();
+    assert_eq!(t.j("PATCH", &format!("/games/{a}"), &o, json!({"title": "x"})).await.0, 403);
+    assert_eq!(t.j("PATCH", &format!("/games/{a}"), &k, json!({"title": "The Silver Harbor"})).await.1["sort_title"], "silver harbor");
+    // Artwork
+    let mut png = vec![];
+    image::DynamicImage::new_rgb8(700, 1050).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let (s, _, r) = t.raw("PUT", &format!("/games/{a}/art/cover"), &k, png, "image/png").await;
+    assert_eq!(s, 200);
+    let url = serde_json::from_slice::<Value>(&r).unwrap()["art"]["cover"].as_str().unwrap().trim_start_matches("/api/v1").to_string();
+    let (s, h, small) = t.raw("GET", &format!("{url}?w=300"), &k, vec![], "").await;
+    assert_eq!((s, h["content-type"].to_str().unwrap()), (200, "image/jpeg"));
+    assert_eq!(image::load_from_memory(&small).unwrap().width(), 320);
+    let mut png = vec![];
+    image::DynamicImage::new_rgb8(64, 36).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let (_, _, r) = t.raw("PUT", &format!("/games/{a}/art/screenshots"), &k, png, "").await;
+    let shots = serde_json::from_slice::<Value>(&r).unwrap()["screenshots"].clone();
+    assert_eq!(shots.as_array().unwrap().len(), 1);
+    assert_eq!(t.j("PATCH", &format!("/games/{a}"), &k, json!({"screenshots": shots})).await.1["screenshots"], shots);
+    assert_eq!(t.raw("PUT", &format!("/games/{a}/art/cover"), &k, b"<svg onload=alert(1)>".to_vec(), "").await.0, 400);
+    assert_eq!(t.raw("GET", "/art-preview?url=http://127.0.0.1:22/", &k, vec![], "").await.0, 400);
+}
+
+#[tokio::test]
+async fn setup_and_sign_in() {
+    let mut t = start();
+    let code = t.app.setup_code.clone();
+    assert_eq!(t.j("POST", "/setup", "", json!({"code": "WRONG", "username": "bob", "password": "longenough"})).await.0, 403);
+    assert_eq!(t.j("POST", "/setup", "", json!({"code": code, "username": "bob", "password": "short"})).await.0, 400);
+    assert_eq!(t.j("POST", "/setup", "", json!({"code": code, "username": "bob", "password": "longenough"})).await.0, 200);
+    assert_eq!(t.j("POST", "/setup", "", json!({"code": code, "username": "eve", "password": "longenough"})).await.0, 409);
+    let (s, r) = t.j("POST", "/auth/login", "", json!({"username": "BOB", "password": "longenough", "want": "key", "device": "PC"})).await;
+    assert_eq!((s, r["user"]["role"].as_str()), (200, Some("admin")));
+    let key = r["api_key"].as_str().unwrap().to_string();
+    assert_eq!(t.j("GET", "/me", &key, Value::Null).await.0, 200);
+    // A cookie alone can read but not change anything.
+    let (_, h, _) = t.raw("POST", "/auth/login", "", json!({"username": "bob", "password": "longenough"}).to_string().into_bytes(), "application/json").await;
+    let c = h["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    for (extra, want) in [(false, 403), (true, 200)] {
+        let mut q = Request::post("/api/v1/me/keys").header("cookie", &c).header("content-type", "application/json");
+        if extra { q = q.header("x-alexandarr", "1"); }
+        let mut q = q.body(Body::from(r#"{"name":"x"}"#)).unwrap();
+        q.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))));
+        assert_eq!(t.r.call(q).await.unwrap().status().as_u16(), want);
+    }
+    for _ in 0..8 { assert_eq!(t.j("POST", "/auth/login", "", json!({"username": "bob", "password": "nope"})).await.0, 401); }
+    assert_eq!(t.j("POST", "/auth/login", "", json!({"username": "bob", "password": "longenough"})).await.0, 429);
+}
