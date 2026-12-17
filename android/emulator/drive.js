@@ -17,7 +17,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     console.error('On screen:', see().map((x) => x.text).filter(Boolean).join(' | '));
     throw new Error(`Nothing on screen matches ${re}`);
   };
-  const folder = async (name) => { await wait(2500); await tap(new RegExp(`^${name}$`)); await tap(/^use this folder$/i); await tap(/^allow$/i); };
+  const folder = async (name) => {
+    await wait(2500);
+    // The picker reopens where it was last time. The phone's name in its path leads back to the top.
+    if (!see().some((x) => x.text === name)) await tap(/sdk|phone|storage/i);
+    await tap(new RegExp(`^${name}$`)); await tap(/^use this folder$/i); await tap(/^allow$/i);
+  };
   try {
     const w = await (await d.webView({ pkg: 'io.github.frameender.alexandarr' })).page();
     w.setDefaultTimeout(40000);
