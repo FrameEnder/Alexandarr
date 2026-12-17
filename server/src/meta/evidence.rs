@@ -87,10 +87,22 @@ pub fn gather(root: &Path, name: &str, kind: &str, files: &[(String, u64)], plat
         let hint = names::DISC.iter().find(|d| l.split(|c: char| !c.is_alphanumeric()).any(|w| w == d.0));
         let has = |x: &str| files.iter().any(|f| names::ext(&f.0) == x);
         let disc = files.iter().any(|f| matches!(names::ext(&f.0).as_str(), "iso" | "chd" | "cue" | "bin" | "img"));
+        // Packages: read the first bytes of the largest one.
+        let pkg = files.iter().filter(|f| names::ext(&f.0) == "pkg").max_by_key(|f| f.1).and_then(|f| {
+            let mut b = [0u8; 8];
+            std::fs::File::open(root.join(&f.0)).ok()?.read_exact(&mut b).ok()?;
+            names::pkg_platform(&b)
+        });
+        let sony = names::sony_code(name).or_else(|| files.iter().find_map(|f| names::sony_code(&f.0)));
         e.platform = match hint {
+            _ if sony.is_some() => sony.unwrap().into(),
+            _ if pkg.is_some() => pkg.unwrap().into(),
+            Some(d) if matches!(d.0, "ps4" | "ps5") && !has("exe") => d.1.into(),
             Some(d) if disc || d.0 == "dos" => d.1.into(),
+            // No PC game comes as a CHD, so don't call it one.
+            _ if has("chd") || has("gdi") => "Other".into(),
             _ if has("exe") || has("msi") => "PC (Windows)".into(),
-            _ if files.iter().any(|f| f.0.contains(".app/Contents/")) || has("dmg") || has("pkg") => "macOS".into(),
+            _ if files.iter().any(|f| f.0.contains(".app/Contents/")) || has("dmg") => "macOS".into(),
             _ if has("appimage") || has("x86_64") || has("sh") || has("deb") => "Linux".into(),
             _ => "PC (Windows)".into(),
         };

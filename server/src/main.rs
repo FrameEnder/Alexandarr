@@ -131,6 +131,7 @@ pub fn router(app: App) -> Router {
         .route("/games/{id}/status", put(games::set_status))
         .route("/games/{id}/flags", post(admin::flag))
         .route("/uploads", get(uploads::list).post(uploads::create).layer(DefaultBodyLimit::max(512 << 20)))
+        .route("/uploads/check", post(uploads::check).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/uploads/{id}", get(uploads::get).delete(uploads::cancel))
         .route("/uploads/{id}/complete", post(uploads::complete))
         .route("/versions/{id}", delete(downloads::delete))

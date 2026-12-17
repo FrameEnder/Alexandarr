@@ -66,20 +66,39 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
             t.renameTo(File(dir, "${b.id}.json"))
         }
     }
-    private fun add(o: JSONObject): String {
-        val b = Job(o.put("id", UUID.randomUUID().toString()).put("state", "queued").put("at", System.currentTimeMillis() / 1000.0))
-        jobs[b.id] = b
-        save(b); changed(); next()
-        return b.id
+    private fun add(o: JSONObject): String = addAll(listOf(o)).first()
+    private fun addAll(l: List<JSONObject>): List<String> {
+        // Later ones get a slightly later time, so a batch keeps its order after a restart.
+        val at = System.currentTimeMillis() / 1000.0
+        val made = l.mapIndexed { i, o -> Job(o.put("id", UUID.randomUUID().toString()).put("state", "queued").put("at", at + i / 1e5)) }
+        made.forEach { jobs[it.id] = it; save(it) }
+        changed(); next()
+        return made.map { it.id }
     }
-    fun upload(server: String, source: String, name: String, size: Long, title: String, opts: JSONObject) =
-        add(JSONObject().put("dir", "up").put("server", server).put("source", source).put("title", title.ifEmpty { name }).put("size", size).put("opts", opts))
+    fun job(server: String, source: String, name: String, size: Long, title: String, opts: JSONObject): JSONObject =
+        JSONObject().put("dir", "up").put("server", server).put("source", source).put("title", title.ifEmpty { name }).put("size", size).put("opts", opts)
+    fun upload(server: String, source: String, name: String, size: Long, title: String, opts: JSONObject) = add(job(server, source, name, size, title, opts))
+    fun uploadAll(l: List<JSONObject>) = addAll(l)
     fun download(server: String, version: Long, game: Long, title: String, target: String): String {
         jobs.values.firstOrNull { !it.up && it.j.getString("server") == server && it.j.getLong("version_id") == version && it.state != "done" }?.let { resume(it.id); return it.id }
         return add(JSONObject().put("dir", "down").put("server", server).put("version_id", version).put("game_id", game).put("title", title).put("target", target).put("size", 0))
     }
 
+    private val tries = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile private var holdUntil = 0L
+
+    /** The server is restarting or the network is gone: keep the queue and try again, for about five minutes. */
+    private fun waitForServer(b: Job) {
+        val n = tries.incrementAndGet()
+        if (n > 15) { tries.set(0); jobs.values.filter { it.state == "queued" || it === b }.forEach { it.state = "paused"; it.j.put("error", "The server can't be reached. Press Resume when it's back."); save(it) }; return }
+        b.state = "queued"; b.j.put("error", "The server can't be reached. Trying again every 20 seconds.")
+        holdUntil = System.currentTimeMillis() + holdFor
+        thread(name = "hold", isDaemon = true) { Thread.sleep(holdFor + 50); next() }
+    }
+    var holdFor = 20000L
+
     @Synchronized fun next() {
+        if (System.currentTimeMillis() < holdUntil) return
         for (up in listOf(true, false)) {
             val all = jobs.values.filter { it.up == up }
             if (all.any { it.run != null }) continue
@@ -99,9 +118,9 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
         try {
             val s = server(b.j.getString("server")) ?: throw Fatal("This transfer belongs to a server that was removed from the app. Add it again to resume.")
             if (b.up) send(b, s, run) else fetch(b, s, run)
-            if (!run.stop) { b.state = "done"; b.done.set(b.j.getLong("size")) }
+            if (!run.stop) { b.state = "done"; b.done.set(b.j.getLong("size")); tries.set(0) }
         } catch (e: Throwable) {
-            if (!run.stop) { b.state = "error"; b.j.put("error", Net.explain(e)) }
+            if (!run.stop) { if (Net.unreachable(e)) waitForServer(b) else { b.state = "error"; b.j.put("error", Net.explain(e)) } }
         }
         meter.interrupt()
         b.rate = 0.0
@@ -112,9 +131,14 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
     }
 
     private fun stop(b: Job) { val r = b.run ?: return; r.cancel(); synchronized(b) { while (b.run === r) (b as Object).wait(200) } }
+    /** One or many. Waiting ones are held back first, so stopping one doesn't start the next. */
+    fun act(ids: List<String>, action: String) {
+        if (action == "resume") { holdUntil = 0; tries.set(0) } else ids.forEach { i -> jobs[i]?.let { if (it.state == "queued") it.state = "paused" } }
+        for (i in ids) when (action) { "pause" -> pause(i); "resume" -> resume(i); else -> remove(i) }
+    }
     fun resume(id: String) { val b = jobs[id] ?: return; if (b.run == null && b.state != "done") { b.state = "queued"; b.j.remove("error"); save(b); changed(); next() } }
-    fun pause(id: String, why: String? = null) { val b = jobs[id] ?: return; if (b.state == "done") return; b.state = "paused"; stop(b); b.state = "paused"; if (why != null) b.j.put("error", why); save(b); changed(); next() }
-    fun pauseAll(why: String) = active().forEach { pause(it.id, why) }
+    fun pause(id: String, why: String? = null) { val b = jobs[id] ?: return; if (b.state == "done") return; b.state = "paused"; stop(b); b.state = "paused"; if (why != null) b.j.put("error", why) else b.j.remove("error"); save(b); changed(); next() }
+    fun pauseAll(why: String) { val l = active(); l.forEach { if (it.state == "queued") it.state = "paused" }; l.forEach { pause(it.id, why) } }
     fun remove(id: String) {
         val b = jobs[id] ?: return
         b.run?.cancel(); stop(b)
@@ -179,7 +203,7 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
 
     private fun send(b: Job, s: Server, run: Run) {
         b.state = "scanning"; changed()
-        val l = disk.scan(b.j.getString("source"))
+        val l = disk.open(b.j.getString("source"))
         val sig = hex(MessageDigest.getInstance("SHA-256").digest(l.files.joinToString("\n") { "${it.path}|${it.size}|${it.modified}" }.toByteArray()))
         if (b.j.has("upload") && b.j.optString("sig") != sig) { runCatching { Net.json(s, "DELETE", "/uploads/${b.j.getString("upload")}") }; b.j.remove("upload") }
         b.j.put("size", l.size)

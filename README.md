@@ -61,6 +61,14 @@ In this order:
 
 Box art for ROMs comes from libretro. Steam, GOG, Hasheous, libretro and Wikipedia need no key. Add free **IGDB** and **SteamGridDB** keys under **Admin, Settings** for full console details and many more covers. Fields that someone has edited are never overwritten by a later lookup.
 
+### Uploading many at once
+
+- **Choose files** takes any number. Each ROM, installer or disc image becomes its own game.
+- **Choose a folder of ROMs** goes through a folder and its subfolders, and leaves out saves, pictures and notes.
+- **Choose a game folder** is for one game made of many files, such as an installed PC game.
+
+Discs of one game, a `.cue` or `.gdi` with its tracks, parts of one archive, GOG's `.bin` parts, and a Switch game with its updates are kept together as one game. You see the list before anything is sent, and files the archive already has start unticked. ISO, BIN, CHD and similar images don't say which console they are for, so name their folder after it (`PS2`, `Sony - PlayStation 2`) or choose the platform for the batch.
+
 ## Security and transfers
 
 - HTTPS from the first start. The apps remember the server's certificate and refuse any other.

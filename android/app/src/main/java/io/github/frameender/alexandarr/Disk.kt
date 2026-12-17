@@ -13,6 +13,14 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 
 data class Item(val path: String, val size: Long, val modified: Long, val ref: String)
+/** A source is one address, or a hand-picked set: {"name", "items": [{"path", "from"}]}. */
+fun Disk.open(source: String): Listing {
+    if (!source.startsWith("{")) return scan(source)
+    val o = org.json.JSONObject(source)
+    val l = o.getJSONArray("items")
+    return Listing(o.getString("name"), true, (0 until l.length()).map { i -> val x = l.getJSONObject(i); scan(x.getString("from")).files.single().copy(path = x.getString("path")) }, emptyList())
+}
+
 data class Listing(val name: String, val folder: Boolean, val files: List<Item>, val dirs: List<String>) { val size get() = files.sumOf { it.size } }
 
 /** Where files are read from and written to. Android hands out document addresses, tests use plain files. */

@@ -36,7 +36,7 @@ function startWorker() {
   worker = new Worker(path.join(__dirname, 'worker.js'), { workerData: { dir: path.join(app.getPath('userData'), 'transfers'), servers: reachAll(), connections: cfg.connections } });
   worker.on('message', (m) => {
     if (m.event === 'change') { transfers = m.list; win?.webContents.send('transfers', view(transfers)); const live = transfers.filter((t) => t.state === 'running'); win?.setProgressBar(live.length ? live.reduce((a, t) => a + t.done, 0) / Math.max(1, live.reduce((a, t) => a + t.size, 0)) : -1); return; }
-    if (m.event === 'done') { if (!win?.isFocused() && Notification.isSupported()) new Notification({ title: m.title, body: m.dir === 'up' ? 'Upload finished' : 'Download finished' }).show(); return; }
+    if (m.event === 'done') { if (!win?.isFocused() && Notification.isSupported()) new Notification(m.count > 1 ? { title: 'Alexandarr', body: `${m.count} ${m.dir === 'up' ? 'uploads' : 'downloads'} finished` } : { title: m.title, body: m.dir === 'up' ? 'Upload finished' : 'Download finished' }).show(); return; }
     const w = waiting.get(m.id);
     waiting.delete(m.id);
     if (w) m.error ? w[0](Promise.reject(new Error(m.error))) : w[0](m.v);
@@ -63,14 +63,25 @@ const api = {
   },
   async useServer(id) { cfg.current = id && cfg.servers[id] ? id : null; save(); win.webContents.send('transfers', view(transfers)); },
   async forgetServer(id) { delete cfg.servers[id]; if (cfg.current === id) cfg.current = null; save(); await engine('servers', reachAll()); },
+  /** 'files': any number of files. 'folder': one game folder. 'each': a folder whose files are separate games. */
   async pick(kind) {
-    const r = await dialog.showOpenDialog(win, { title: kind === 'folder' ? 'Choose a game folder' : 'Choose a file', properties: [kind === 'folder' ? 'openDirectory' : 'openFile', 'showHiddenFiles'] });
-    if (r.canceled || !r.filePaths[0]) return null;
-    const s = await scan(r.filePaths[0]), token = crypto.randomUUID();
-    picks.set(token, { source: r.filePaths[0], size: s.size });
-    return { token, name: s.name, kind: s.kind, files: s.files.length, size: s.size };
+    const dir = kind !== 'files';
+    const r = await dialog.showOpenDialog(win, { title: kind === 'files' ? 'Choose files' : kind === 'each' ? 'Choose a folder of ROMs' : 'Choose a game folder', properties: dir ? ['openDirectory', 'showHiddenFiles'] : ['openFile', 'multiSelections', 'showHiddenFiles'] });
+    if (r.canceled || !r.filePaths[0]) return [];
+    const keep = (source, o) => { const token = crypto.randomUUID(); picks.set(token, source); return { token, ...o }; };
+    if (kind === 'folder') { const s = await scan(r.filePaths[0]); return [keep(r.filePaths[0], { name: s.name, kind: 'folder', files: s.files.length, size: s.size, dir: '' })]; }
+    const list = dir ? (await scan(r.filePaths[0])).files.map((f) => ({ from: path.join(r.filePaths[0], f.path), rel: f.path, size: f.size })) : await Promise.all(r.filePaths.map(async (p) => ({ from: p, rel: path.basename(p), size: (await fs.promises.stat(p)).size })));
+    return list.map((f) => { const i = f.rel.lastIndexOf('/'); return keep(f.from, { name: f.rel.slice(i + 1), kind: 'file', files: 1, size: f.size, dir: i < 0 ? '' : f.rel.slice(0, i) }); });
   },
-  startUpload(o) { const p = picks.get(o.token); if (!p) throw new Error('Choose the file or folder again.'); picks.delete(o.token); return engine('upload', { server: cfg.current, source: p.source, size: p.size, title: String(o.title || ''), label: String(o.label || ''), platform: String(o.platform || ''), game_id: o.game_id ?? null }); },
+  async startUploads(list) {
+    const from = (t) => { const p = picks.get(t); if (!p) throw new Error('Choose the files or the folder again.'); return p; };
+    const jobs = list.map((o) => ({
+      server: cfg.current, size: Number(o.size) || 0, title: String(o.title || ''), label: String(o.label || ''), platform: String(o.platform || ''), game_id: o.game_id ?? null,
+      source: o.items.length === 1 ? from(o.items[0].token) : { name: String(o.name), items: o.items.map((i) => ({ path: String(i.path), from: from(i.token) })) },
+    }));
+    picks.clear();
+    await engine('uploadAll', jobs);
+  },
   startDownload: (o) => engine('download', { server: cfg.current, version_id: Number(o.version_id), game_id: Number(o.game_id), title: String(o.title), target: cfg.downloadDir }),
   transfers: () => view(transfers),
   async transferAction(id, action) {

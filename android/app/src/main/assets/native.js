@@ -7,6 +7,6 @@
   const call = (fn, ...a) => new Promise((ok, no) => { const id = ++seq; wait.set(id, [ok, no]); n.call(id, fn, JSON.stringify(a)); });
   const on = (ch) => (f) => { subs[ch].add(f); return () => subs[ch].delete(f); };
   const api = { platform: 'android', version: n.version(), onTransfers: on('transfers'), onUpdateProgress: on('progress'), openExternal: (u) => void call('openExternal', u) };
-  for (const f of ['request', 'servers', 'probe', 'connect', 'useServer', 'forgetServer', 'pick', 'startUpload', 'startDownload', 'transfers', 'transferAction', 'settings', 'setSettings', 'pickDownloadDir', 'checkUpdate', 'installUpdate']) api[f] = (...a) => call(f, ...a);
+  for (const f of ['request', 'servers', 'probe', 'connect', 'useServer', 'forgetServer', 'pick', 'startUploads', 'startDownload', 'transfers', 'transferAction', 'settings', 'setSettings', 'pickDownloadDir', 'checkUpdate', 'installUpdate']) api[f] = (...a) => call(f, ...a);
   window.alexandarr = api;
 })();

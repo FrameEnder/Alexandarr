@@ -29,10 +29,19 @@ function safePath(root, rel) {
   if (!full.startsWith(path.resolve(root) + path.sep)) throw new Error(`The server sent an unsafe path: ${rel}`);
   return full;
 }
+const UNREACHABLE = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'ENOTFOUND', 'EAI_AGAIN']);
 const folderName = (s) => s.replace(/[<>:"/\\|?*\0-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 120) || 'Game';
 
-/** Lists a file or folder the way the server wants it. */
+/** Lists a file, a folder, or a hand-picked set of files ({name, items: [{path, from}]}) the way the server wants it. */
 async function scan(source) {
+  if (typeof source === 'object') {
+    const files = [];
+    for (const { path: p, from } of source.items) {
+      const st = await fsp.stat(from);
+      files.push({ path: p, from, size: st.size, mtime: st.mtimeMs, exec: !WIN && !!(st.mode & 0o111) });
+    }
+    return { kind: 'folder', name: source.name, files, dirs: [], size: files.reduce((a, f) => a + f.size, 0) };
+  }
   const st = await fsp.stat(source);
   if (st.isFile()) return { kind: 'file', name: path.basename(source), root: path.dirname(source), files: [{ path: path.basename(source), size: st.size, mtime: st.mtimeMs, exec: !WIN && !!(st.mode & 0o111) }], dirs: [], size: st.size };
   const files = [], dirs = [];
@@ -104,8 +113,17 @@ class Engine extends EventEmitter {
     fs.writeFileSync(`${f}.tmp`, JSON.stringify(rest));
     fs.renameSync(`${f}.tmp`, f);
   }
-  add(j) { Object.assign(j, { id: crypto.randomUUID(), done: 0, rate: 0, state: 'queued', at: Date.now() / 1000 }); this.jobs.set(j.id, j); this.save(j); this.changed(true); this.next(); return j.id; }
-  upload({ server, source, title, label = '', platform = '', game_id = null, size = 0 }) { return this.add({ dir: 'up', server, source, title: title || path.basename(source), opts: { title: title || '', label, platform, game_id }, size, game_id: game_id ?? undefined }); }
+  add(j) { return this.addAll([j])[0]; }
+  addAll(list) {
+    // Later ones get a slightly later time, so a batch keeps its order after a restart.
+    const at = Date.now() / 1000;
+    list.forEach((j, i) => { Object.assign(j, { id: crypto.randomUUID(), done: 0, rate: 0, state: 'queued', at: at + i / 1e5 }); this.jobs.set(j.id, j); this.save(j); });
+    this.changed(true); this.next();
+    return list.map((j) => j.id);
+  }
+  job({ server, source, title, label = '', platform = '', game_id = null, size = 0 }) { return { dir: 'up', server, source, title: title || source.name || path.basename(source), opts: { title: title || '', label, platform, game_id }, size, game_id: game_id ?? undefined }; }
+  upload(o) { return this.add(this.job(o)); }
+  uploadAll(list) { return this.addAll(list.map((o) => this.job(o))); }
   download({ server, version_id, game_id, title, target }) {
     const same = [...this.jobs.values()].find((j) => j.dir === 'down' && j.server === server && j.version_id === version_id && j.state !== 'done');
     if (same) { this.act(same.id, 'resume'); return same.id; }
@@ -114,6 +132,7 @@ class Engine extends EventEmitter {
 
   /** One download and one upload at a time: each already uses every connection it can. */
   next() {
+    if (this.hold) return;
     for (const d of ['up', 'down']) {
       const all = [...this.jobs.values()].filter((j) => j.dir === d);
       if (all.some((j) => j.abort)) continue;
@@ -130,28 +149,50 @@ class Engine extends EventEmitter {
       await (j.dir === 'up' ? this.runUpload(j, signal) : this.runDownload(j, signal));
       if (!signal.aborted) { j.state = 'done'; j.done = j.size; }
     } catch (e) {
-      if (!signal.aborted) { j.state = 'error'; j.error = explain(e); j.abort.abort(); }
+      if (!signal.aborted) {
+        j.abort.abort();
+        if (UNREACHABLE.has(e.code)) {
+          // The server is restarting or the network is gone. Keep the whole queue and try again.
+          j.state = 'queued'; j.error = "The server can't be reached. Trying again every 20 seconds.";
+          clearTimeout(this.hold);
+          this.hold = setTimeout(() => { this.hold = null; this.next(); }, this.holdFor ?? 20000);
+        } else { j.state = 'error'; j.error = explain(e); }
+      }
     }
     j.abort = undefined; j.rate = 0;
     if (this.jobs.has(j.id)) this.save(j);
     this.emit(`idle:${j.id}`);
     this.changed(true);
-    if (j.state === 'done') this.emit('done', j);
+    if (j.state === 'done') {
+      // One message for a whole batch, when the last of it is through.
+      const n = (this.finished ??= { up: 0, down: 0 });
+      n[j.dir]++;
+      if (![...this.jobs.values()].some((x) => x.dir === j.dir && ['queued', 'running', 'scanning', 'finishing'].includes(x.state))) { this.emit('done', { title: j.title, dir: j.dir, count: n[j.dir] }); n[j.dir] = 0; }
+    }
     this.next();
   }
 
-  async act(id, action) {
+  /** One or many. Waiting ones are held back first, so stopping one doesn't start the next. */
+  async act(ids, action) {
+    const list = [ids].flat();
+    if (action === 'resume') { clearTimeout(this.hold); this.hold = null; }
+    else for (const id of list) { const j = this.jobs.get(id); if (j?.state === 'queued') j.state = 'paused'; }
+    for (const id of list) await this.actOne(id, action);
+    this.changed(true);
+  }
+
+  async actOne(id, action) {
     const j = this.jobs.get(id);
     if (!j) return;
     const stop = async () => { if (j.abort) { const idle = new Promise((r) => this.once(`idle:${id}`, r)); j.abort.abort(); await idle; } };
-    if (action === 'resume') { if (!j.abort && j.state !== 'done') { j.state = 'queued'; j.error = undefined; this.save(j); this.changed(true); this.next(); } return; }
-    if (action === 'pause') { if (j.state === 'done') return; j.state = 'paused'; await stop(); j.state = 'paused'; this.save(j); this.changed(true); this.next(); return; }
+    if (action === 'resume') { if (!j.abort && j.state !== 'done') { j.state = 'queued'; j.error = undefined; this.save(j); this.changed(); this.next(); } return; }
+    if (action === 'pause') { if (j.state === 'done') return; j.state = 'paused'; await stop(); j.state = 'paused'; j.error = undefined; this.save(j); this.changed(); this.next(); return; }
     if (action === 'cancel' || action === 'remove') {
       this.jobs.delete(id);
       const unfinished = j.state !== 'done';
       await stop();
       fs.rmSync(path.join(this.dir, `${id}.json`), { force: true });
-      this.changed(true);
+      this.changed();
       if (unfinished && j.dir === 'up' && j.upload) await call(this.getServer(j.server), 'DELETE', `/uploads/${j.upload}`).catch(() => {});
       // Only ever removes the working folder this job made.
       if (unfinished && j.dir === 'down' && j.work) await fsp.rm(j.work, { recursive: true, force: true });
@@ -202,7 +243,7 @@ class Engine extends EventEmitter {
     let st;
     if (j.upload) st = await call(server, 'GET', `/uploads/${j.upload}`, undefined, { signal, timeout: 600000 }).catch((e) => { if (e.status === 404) return null; throw e; });
     if (!st) {
-      st = await call(server, 'POST', '/uploads', { name: s.name, kind: s.kind, ...j.opts, files: s.files.map(({ path: p, size, exec }) => ({ path: p, size, exec })), dirs: s.dirs }, { signal });
+      st = await call(server, 'POST', '/uploads', { name: s.name, kind: s.kind, ...j.opts, files: s.files.map(({ path: p, size, exec }) => ({ path: p, size, exec })), dirs: s.dirs }); // not abortable, so a cancel always knows which upload to remove
       j.upload = st.id; j.sig = sig; this.save(j);
     }
     for (let round = 0; ; round++) {
@@ -216,7 +257,7 @@ class Engine extends EventEmitter {
         const body = Buffer.allocUnsafe(total);
         let at = 0;
         for (const [f, c, len] of pack) {
-          const h = await fsp.open(path.join(s.root, s.files[f].path), 'r');
+          const h = await fsp.open(s.files[f].from ?? path.join(s.root, s.files[f].path), 'r');
           let got = 0;
           try { while (got < len) { const r = await h.read(body, at + HEAD + got, len - got, c * st.chunk_size + got); if (!r.bytesRead) break; got += r.bytesRead; } } finally { await h.close(); }
           if (got !== len) throw Object.assign(new Error(`${s.files[f].path} changed while it was being uploaded.`), { fatal: true });

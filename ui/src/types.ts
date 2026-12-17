@@ -21,8 +21,11 @@ export interface Transfer {
   id: string; dir: 'up' | 'down'; title: string; size: number; done: number; rate: number; state: TransferState; error?: string;
   game_id?: number; version_id?: number; path?: string; at: number;
 }
-export interface Picked { token: string; name: string; kind: 'file' | 'folder'; files: number; size: number }
-export interface UploadOptions { token: string; title: string; label: string; platform: string; game_id: number | null }
+export interface Picked { token: string; name: string; kind: 'file' | 'folder'; files: number; size: number; /** Folder it was found in, below the chosen one. */ dir: string }
+/** files: any number of files. folder: one game folder. each: a folder whose files are separate games. */
+export type PickKind = 'files' | 'folder' | 'each';
+/** One game to upload. One item goes up as it is; several become a folder called `name`. */
+export interface UploadOptions { items: { token: string; path: string }[]; name: string; size: number; title: string; label: string; platform: string; game_id: number | null }
 export interface Saved { id: string; url: string; name: string; username: string; fingerprint: string }
 export interface Probe { url: string; name: string; version: string; fingerprint: string; trusted: boolean; setup_required: boolean }
 export interface ClientSettings { downloadDir: string; connections: number; updateRepo: string; autoCheck: boolean }
@@ -30,11 +33,12 @@ export interface UpdateInfo { current: string; latest: string; available: boolea
 
 /** What moves files. The web page, the desktop app and the Android app each provide one. */
 export interface Mover {
-  pick(kind: 'file' | 'folder'): Promise<Picked | null>;
-  startUpload(o: UploadOptions): Promise<string>;
+  /** Empty when the person cancels. */
+  pick(kind: PickKind): Promise<Picked[]>;
+  startUploads(list: UploadOptions[]): Promise<void>;
   transfers(): Promise<Transfer[]>;
   onTransfers(cb: (t: Transfer[]) => void): () => void;
-  transferAction(id: string, action: 'pause' | 'resume' | 'cancel' | 'remove' | 'open'): Promise<void>;
+  transferAction(id: string | string[], action: 'pause' | 'resume' | 'cancel' | 'remove' | 'open'): Promise<void>;
 }
 
 /** The extra things an installed app can do. Absent on the web page. */

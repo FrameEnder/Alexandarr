@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with: { node-version: 22, cache: npm, cache-dependency-path: ui/package-lock.json }
-      - run: npm ci && npm run build
+      - run: npm ci && npm test && npm run build
         working-directory: ui
       - uses: actions/upload-artifact@v4
         with: { name: ui, path: ui/dist, retention-days: 3 }

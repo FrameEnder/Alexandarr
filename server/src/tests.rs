@@ -121,6 +121,8 @@ async fn transfers_are_exact() {
     assert_eq!(h["content-length"], z.len().to_string());
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(z)).unwrap();
     for (p, d) in &files { let mut o = vec![]; std::io::Read::read_to_end(&mut z.by_name(&format!("Example_Quest_v1.2.3/{p}")).unwrap(), &mut o).unwrap(); assert_eq!(&o, d, "{p}"); }
+    let (_, c) = t.j("POST", "/uploads/check", &k, json!({"files": [{"name": "nope.bin", "size": 10}, {"name": "ünï.PAK", "size": 10}, {"name": "game.exe", "size": 1}, {"name": "game.exe", "size": big.len()}]})).await;
+    assert_eq!(c, json!({"known": [1, 3]}));
     // One person, one day, one download.
     assert_eq!(t.j("GET", "/games/1", &k, Value::Null).await.1["downloads"], 1);
 }

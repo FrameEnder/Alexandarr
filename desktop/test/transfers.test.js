@@ -101,6 +101,38 @@ test('damage on the server is noticed, not saved', async () => {
   fs.writeSync(h, was, 0, 4, 20e6); fs.closeSync(h);
 });
 
+test('a batch keeps its order, waits out a restart, and stops as one', async () => {
+  const d = path.join(dir, 'roms'); fs.mkdirSync(d);
+  const rom = (n, size) => { const p = path.join(d, n); fs.writeFileSync(p, crypto.randomBytes(size)); return p; };
+  const list = Array.from({ length: 60 }, (_, i) => ({ server: 's', source: rom(`Game ${i} (USA).sfc`, 50000), title: '' }));
+  list.push({ server: 's', title: '', source: { name: 'Two Discs', items: [{ path: 'd1.bin', from: rom('a.bin', 9e6) }, { path: 'd2/x.bin', from: rom('b.bin', 70) }] } });
+  const e = engine('batch'); e.holdFor = 300;
+  const told = []; e.on('done', (d) => told.push(d.count));
+  await stop();
+  const ids = e.uploadAll(list);
+  while (!e.list().some((t) => /Trying again/.test(t.error))) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(e.list().every((t) => t.state !== 'error'), 'nothing fails while the server is away');
+  await boot();
+  const last = await settle(e, ids.at(-1));
+  assert.ok(e.list().every((t) => t.state === 'done'));
+  assert.deepEqual(told, [61], 'one notification for the batch');
+  const games = ids.map((id) => e.list().find((t) => t.id === id).game_id);
+  assert.deepEqual(games, [...games].sort((a, b) => a - b));
+  const m = await call(server, 'GET', `/versions/${last.version_id}/manifest`);
+  assert.deepEqual([m.name, m.kind, m.files.map((f) => f.path)], ['Two Discs', 'folder', ['d1.bin', 'd2/x.bin']]);
+  assert.equal((await call(server, 'GET', `/games/${games[0]}`)).platform, 'SNES');
+  const known = await call(server, 'POST', '/uploads/check', { files: [{ name: 'Game 7 (USA).sfc', size: 50000 }, { name: 'Game 99.sfc', size: 1 }] });
+  assert.deepEqual(known, { known: [0] });
+
+  const before = (await call(server, 'GET', '/games?per_page=1')).total;
+  const f = engine('batch2');
+  const more = f.uploadAll(list.slice(0, 60).map((x) => ({ ...x })));
+  await f.act(more, 'cancel');
+  assert.equal(f.list().length, 0);
+  assert.ok((await call(server, 'GET', '/games?per_page=1')).total - before <= 1, 'cancelling a batch must not let the rest through');
+  assert.deepEqual(await call(server, 'GET', '/uploads'), [], 'no unfinished upload is left on the server');
+});
+
 test('cancelling cleans up both ends', async () => {
   const e = engine('d');
   const id = e.download({ server: 's', version_id: version, game_id: 1, title: 'x', target: path.join(dir, 'out3') });

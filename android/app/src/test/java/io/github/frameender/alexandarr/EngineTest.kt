@@ -68,6 +68,28 @@ class EngineTest {
         assertEquals(0, File(dir, "out2").list()!!.size)
     }
 
+    @Test fun batchKeepsItsOrderAndCancelsAsOne() {
+        val d = File(dir, "roms").apply { mkdir() }
+        fun rom(n: String, size: Int) = File(d, n).apply { writeBytes(Random.nextBytes(size)) }.path
+        val e = engine("batch")
+        val jobs = (0 until 25).map { i -> e.job("s", rom("Pocket Game $i (USA).gba", 3000), "g$i", 3000, "", JSONObject()) } +
+            e.job("s", JSONObject().put("name", "Two Discs").put("items", org.json.JSONArray(listOf(JSONObject().put("path", "1.bin").put("from", rom("a.bin", 9_000_000)), JSONObject().put("path", "d2/1.bin").put("from", rom("b.bin", 50))))).toString(), "Two Discs", 0, "", JSONObject())
+        val ids = e.uploadAll(jobs)
+        val t0 = System.currentTimeMillis()
+        fun all() = e.list("s").let { l -> (0 until l.length()).map { l.getJSONObject(it) } }
+        while (all().any { it.getString("state") != "done" }) { all().firstOrNull { it.getString("state") == "error" }?.let { throw AssertionError(it) }; check(System.currentTimeMillis() - t0 < 60000); Thread.sleep(20) }
+        val games = ids.map { id -> all().first { it.getString("id") == id }.getLong("game_id") }
+        assertEquals(games.sorted(), games)
+        assertEquals("Game Boy Advance", Net.json(server, "GET", "/games/${games[0]}").getString("platform"))
+        val m = Net.json(server, "GET", "/versions/${all().first { it.getString("id") == ids.last() }.getLong("version_id")}/manifest")
+        assertEquals("d2/1.bin", m.getJSONArray("files").getJSONObject(1).getString("path"))
+        val before = Net.json(server, "GET", "/games?per_page=1").getInt("total")
+        val f = engine("batch2")
+        f.act(f.uploadAll((0 until 25).map { i -> f.job("s", File(d, "Pocket Game $i (USA).gba").path, "g", 0, "", JSONObject()) }), "cancel")
+        assertEquals(0, f.list("s").length())
+        assertTrue(Net.json(server, "GET", "/games?per_page=1").getInt("total") - before <= 1)
+    }
+
     @Test fun anotherCertificateIsRefused() {
         val bad = server.copy(fingerprint = server.fingerprint.reversed())
         val e = assertThrows(java.io.IOException::class.java) { Net.json(bad, "GET", "/me") }

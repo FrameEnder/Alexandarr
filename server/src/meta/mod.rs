@@ -77,7 +77,7 @@ pub async fn run(app: &App, id: i64) -> Res<()> {
     // 3. Search by title.
     let mut best: Option<Candidate> = None;
     if found.is_empty() && chosen.is_none() {
-        let order: Vec<&str> = if pc { p.enabled() } else { ["igdb", "rawg", "wikipedia"].into_iter().filter(|x| p.enabled().contains(x)).collect() };
+        let order: Vec<&str> = if pc { p.enabled() } else { ["igdb", "rawg", "steam", "wikipedia"].into_iter().filter(|x| p.enabled().contains(x) && (*x != "steam" || names::is_modern(&g.platform))).collect() };
         'search: for t in titles.iter().take(4) {
             for (rank, prov) in order.iter().enumerate() {
                 match p.search(prov, t, &g.platform).await {
@@ -101,7 +101,7 @@ pub async fn run(app: &App, id: i64) -> Res<()> {
         let t = first.title.clone();
         let mut extra = vec![];
         for prov in p.enabled() {
-            let wanted = !has(prov) && match prov { "steam" | "gog" => pc && prov == "steam", "wikipedia" => found.iter().all(|d| d.description.is_empty()), _ => true };
+            let wanted = !has(prov) && match prov { "steam" | "gog" => (pc || names::is_modern(&g.platform)) && prov == "steam", "wikipedia" => found.iter().all(|d| d.description.is_empty()), _ => true };
             if !wanted { continue; }
             if let Ok(v) = p.search(prov, &t, &g.platform).await {
                 if let Some(c) = v.into_iter().filter(|c| c.score >= 0.96).max_by(|a, b| a.score.total_cmp(&b.score)) { if let Ok(d) = p.details(prov, &c.id).await { extra.push(d); } }
@@ -109,7 +109,7 @@ pub async fn run(app: &App, id: i64) -> Res<()> {
         }
         found.extend(extra);
     }
-    if let Some((system, _)) = names::platform_info(&g.platform) {
+    if let Some((system, _)) = names::platform_info(&g.platform).filter(|s| !s.0.is_empty()) {
         let mut n = vec![g.ev.rom_name.clone()];
         n.extend(titles.iter().cloned());
         n.retain(|x| !x.is_empty());
@@ -199,13 +199,13 @@ pub async fn art_options(app: &App, id: i64) -> Res<Vec<ArtOption>> {
     let p = app.providers();
     let mut found: Vec<Details> = vec![];
     if let (Some(a), Some(b)) = (&g.provider, &g.provider_id) { if let Ok(d) = p.details(a, b).await { found.push(d); } }
-    for prov in p.enabled().into_iter().filter(|x| *x != "wikipedia" && (names::is_pc(&g.platform) || !["steam", "gog"].contains(x))) {
+    for prov in p.enabled().into_iter().filter(|x| *x != "wikipedia" && (names::is_pc(&g.platform) || (*x == "steam" && names::is_modern(&g.platform)) || !["steam", "gog"].contains(x))) {
         if found.iter().any(|d| d.provider == prov) { continue; }
         if let Ok(v) = p.search(prov, &g.title, &g.platform).await {
             if let Some(c) = v.into_iter().filter(|c| c.score >= SURE).max_by(|a, b| a.score.total_cmp(&b.score)) { if let Ok(d) = p.details(prov, &c.id).await { found.push(d); } }
         }
     }
-    if let Some((system, _)) = names::platform_info(&g.platform) { if let Ok(Some(d)) = p.libretro(system, &[g.ev.rom_name.clone(), g.title.clone()]).await { found.push(d); } }
+    if let Some((system, _)) = names::platform_info(&g.platform).filter(|s| !s.0.is_empty()) { if let Ok(Some(d)) = p.libretro(system, &[g.ev.rom_name.clone(), g.title.clone()]).await { found.push(d); } }
     let mut out = vec![];
     let mut seen = HashSet::new();
     for d in &found {

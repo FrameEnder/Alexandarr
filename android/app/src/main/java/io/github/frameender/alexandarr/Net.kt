@@ -122,6 +122,10 @@ object Net {
         return a.isSiteLocalAddress || a.isLoopbackAddress || (b[0].toInt() == 100 && (b[1].toInt() and 0xC0) == 64)
     }
 
+    /** True when the server didn't answer at all, as opposed to answering with a problem. */
+    fun unreachable(e: Throwable) = e is java.net.ConnectException || e is java.net.SocketTimeoutException || e is java.net.UnknownHostException || e is java.net.NoRouteToHostException ||
+        (e is java.net.SocketException && e !is javax.net.ssl.SSLException) || (e is IOException && e.message.orEmpty().startsWith("unexpected end of stream"))
+
     fun explain(e: Throwable): String {
         var c: Throwable? = e
         while (c != null) { if (c is CertificateException && c.message == CHANGED) return CHANGED; c = c.cause }

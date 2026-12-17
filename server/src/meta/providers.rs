@@ -252,7 +252,10 @@ impl Providers {
     async fn igdb_search(&self, q: &str, platform: &str) -> Result<Vec<Candidate>> {
         let q = q.replace(['"', '\\', ';'], " ");
         let w = names::platform_info(platform).map(|p| format!(" where platforms = ({});", p.1)).unwrap_or_default();
-        let v = self.igdb_query(format!("search \"{q}\"; fields name,first_release_date,cover.image_id;{w} limit 15;")).await?;
+        let ask = |w: &str| self.igdb_query(format!("search \"{q}\"; fields name,first_release_date,cover.image_id;{w} limit 15;"));
+        let mut v = ask(&w).await?;
+        // IGDB doesn't list every game under every console it came out on.
+        if v.as_array().is_some_and(|a| a.is_empty()) && !w.is_empty() { v = ask("").await?; }
         Ok(v.as_array().into_iter().flatten().filter_map(|g| Some(Candidate { provider: "igdb".into(), id: g["id"].as_u64()?.to_string(), title: st(&g["name"]),
             year: unix_date(&g["first_release_date"]).chars().take(4).collect(), thumb: g["cover"]["image_id"].as_str().map(|i| format!("https://images.igdb.com/igdb/image/upload/t_cover_big/{i}.jpg")).unwrap_or_default(), score: 0.0 })).collect())
     }

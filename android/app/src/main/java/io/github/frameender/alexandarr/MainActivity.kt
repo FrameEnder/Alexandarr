@@ -105,18 +105,20 @@ class MainActivity : Activity() {
     private fun external(u: String) { if (u.startsWith("https://") || u.startsWith("http://")) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
 
     /** Opens a system picker and waits for the choice. Called off the main thread. */
-    private fun choose(i: Intent): Uri? {
+    private fun choose(i: Intent): Uri? = chooseAll(i).firstOrNull()
+    private fun chooseAll(i: Intent): List<Uri> {
         val code = synchronized(this) { ++codes }
         val q = SynchronousQueue<List<Uri>>()
         results[code] = q
         runOnUiThread { try { startActivityForResult(i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), code) } catch (_: android.content.ActivityNotFoundException) { pool.execute { q.put(emptyList()) } } }
-        return q.take().firstOrNull()
+        return q.take()
     }
     @Deprecated("Deprecated in Java") override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         val q = results.remove(code) ?: return
-        val u = data?.data?.takeIf { result == RESULT_OK }
-        if (u != null) runCatching { contentResolver.takePersistableUriPermission(u, data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) }
-        pool.execute { q.put(listOfNotNull(u)) }
+        val clip = data?.clipData
+        val l = if (result != RESULT_OK || data == null) emptyList() else if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOfNotNull(data.data)
+        for (u in l) runCatching { contentResolver.takePersistableUriPermission(u, data!!.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) }
+        pool.execute { q.put(l) }
     }
     private fun chooseDownloadDir(): Boolean { val u = choose(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) ?: return false; app.config.downloadDir = u.toString(); return true }
     private fun askToNotify() { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) runOnUiThread { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1) } }
@@ -150,18 +152,40 @@ class MainActivity : Activity() {
             "useServer" -> { c.current = if (a.isNull(0)) null else a.getString(0); app.listener?.invoke() }
             "forgetServer" -> c.forget(a.getString(0))
             "pick" -> {
-                val u = choose(if (a.getString(0) == "folder") Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")) ?: return null
+                val kind = a.getString(0)
+                val one = { ref: String, name: String, folder: Boolean, files: Int, size: Long, dir: String ->
+                    val t = UUID.randomUUID().toString()
+                    picks[t] = Triple(ref, name, size)
+                    JSONObject().put("token", t).put("name", name).put("kind", if (folder) "folder" else "file").put("files", files).put("size", size).put("dir", dir)
+                }
+                picks.clear()
+                if (kind == "files") {
+                    val l = chooseAll(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true))
+                    // Android remembers access to about 500 single files per app, but to a folder as one.
+                    if (l.size > 400) throw Fatal("That's too many files to pick one by one. Use \"Choose a folder of ROMs\" for these.")
+                    return JSONArray(l.map { u -> app.disk.scan(u.toString()).let { one(u.toString(), it.name, false, 1, it.size, "") } }).toString()
+                }
+                val u = choose(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)) ?: return "[]"
                 val l = app.disk.scan(u.toString())
-                val t = UUID.randomUUID().toString()
-                picks[t] = Triple(u.toString(), l.name, l.size)
-                return JSONObject().put("token", t).put("name", l.name).put("kind", if (l.folder) "folder" else "file").put("files", l.files.size).put("size", l.size).toString()
+                if (kind == "folder") return JSONArray(listOf(one(u.toString(), l.name, true, l.files.size, l.size, ""))).toString()
+                return JSONArray(l.files.map { f -> one(f.ref, f.path.substringAfterLast('/'), false, 1, f.size, f.path.substringBeforeLast('/', "")) }).toString()
             }
-            "startUpload" -> {
-                val o = a.getJSONObject(0)
-                val p = picks.remove(o.getString("token")) ?: throw Fatal("Choose the file or folder again.")
+            "startUploads" -> {
+                val l = a.getJSONArray(0)
+                val from = { t: String -> picks[t] ?: throw Fatal("Choose the files or the folder again.") }
+                val made = (0 until l.length()).map { i ->
+                    val o = l.getJSONObject(i)
+                    val items = o.getJSONArray("items")
+                    val opts = JSONObject().put("title", o.optString("title")).put("label", o.optString("label")).put("platform", o.optString("platform")).put("game_id", o.opt("game_id") ?: JSONObject.NULL)
+                    if (items.length() == 1) from(items.getJSONObject(0).getString("token")).let { p -> app.transfers.job(c.current!!, p.first, p.second, p.third, o.optString("title"), opts) }
+                    else {
+                        val set = JSONArray((0 until items.length()).map { k -> val x = items.getJSONObject(k); JSONObject().put("path", x.getString("path")).put("from", from(x.getString("token")).first) })
+                        app.transfers.job(c.current!!, JSONObject().put("name", o.getString("name")).put("items", set).toString(), o.getString("name"), o.optLong("size"), o.optString("title"), opts)
+                    }
+                }
                 askToNotify()
-                val opts = JSONObject().put("title", o.optString("title")).put("label", o.optString("label")).put("platform", o.optString("platform")).put("game_id", o.opt("game_id") ?: JSONObject.NULL)
-                return JSONObject.quote(app.transfers.upload(c.current!!, p.first, p.second, p.third, o.optString("title"), opts))
+                picks.clear()
+                app.transfers.uploadAll(made)
             }
             "startDownload" -> {
                 val o = a.getJSONObject(0)
@@ -170,7 +194,11 @@ class MainActivity : Activity() {
                 return JSONObject.quote(app.transfers.download(c.current!!, o.getLong("version_id"), o.getLong("game_id"), o.getString("title"), c.downloadDir))
             }
             "transfers" -> return app.transfers.list(c.current).toString()
-            "transferAction" -> when (a.getString(1)) { "pause" -> app.transfers.pause(a.getString(0)); "resume" -> app.transfers.resume(a.getString(0)); "cancel", "remove" -> app.transfers.remove(a.getString(0)); "open" -> throw Fatal("It is in ${app.disk.label(c.downloadDir)}.") }
+            "transferAction" -> {
+                if (a.getString(1) == "open") throw Fatal("It is in ${app.disk.label(c.downloadDir)}.")
+                val ids = a.optJSONArray(0)
+                app.transfers.act(if (ids == null) listOf(a.getString(0)) else (0 until ids.length()).map { ids.getString(it) }, a.getString(1))
+            }
             "settings" -> return settingsJson()
             "setSettings" -> { val o = a.getJSONObject(0); if (o.has("connections")) c.connections = o.getInt("connections"); if (o.has("updateRepo")) { c.updateRepo = Updater.parse(o.getString("updateRepo")).url; release = null }; if (o.has("autoCheck")) c.autoCheck = o.getBoolean("autoCheck"); return settingsJson() }
             "pickDownloadDir" -> { chooseDownloadDir(); return settingsJson() }

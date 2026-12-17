@@ -42,6 +42,31 @@ pub struct NewUpload {
     dirs: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct Check { files: Vec<CheckFile> }
+#[derive(Deserialize)]
+pub struct CheckFile { name: String, size: i64 }
+
+/// Which of these files the archive already holds, by name and size. Lets a batch skip them.
+pub async fn check(State(app): State<App>, _u: User, J(b): J<Check>) -> Res<Json<Value>> {
+    if b.files.len() > 100_000 { return Err(AppError::bad("Check at most 100,000 files at a time.")); }
+    let known = tokio::task::spawn_blocking(move || -> Res<Vec<usize>> {
+        let mut want: std::collections::HashMap<(String, i64), Vec<usize>> = Default::default();
+        for (i, f) in b.files.into_iter().enumerate() { want.entry((f.name.to_lowercase(), f.size)).or_default().push(i); }
+        let mut out = vec![];
+        let db = app.db.get();
+        let mut q = db.prepare("SELECT f.path,f.size FROM version_files f JOIN versions v ON v.id=f.version_id JOIN games g ON g.id=v.game_id WHERE g.status='active'")?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            let p: String = r.get(0)?;
+            if let Some(i) = want.remove(&(p.rsplit('/').next().unwrap_or("").to_lowercase(), r.get(1)?)) { out.extend(i); }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }).await??;
+    Ok(Json(json!({"known": known})))
+}
+
 fn staging(app: &App, id: &str) -> PathBuf { app.cfg.library.join(".incoming").join(id) }
 
 pub async fn create(State(app): State<App>, u: User, J(b): J<NewUpload>) -> Res<(StatusCode, Json<Value>)> {
@@ -294,9 +319,9 @@ fn finish(app: &App, id: &str, up: Up) -> Res<(i64, i64, bool)> {
         let tx = db.transaction()?;
         let fresh = game_id.is_none();
         if fresh {
-            let plat = if platform.is_empty() { "" } else { platform.as_str() };
+            let plat = if platform.is_empty() { crate::meta::names::platform_by_ext(files.iter().map(|f| (f.path.as_str(), f.size))).unwrap_or("") } else { platform.as_str() };
             tx.execute("INSERT INTO games(title,sort_title,platform,uploader_id,created_at,updated_at,evidence) VALUES(?1,?2,?3,?4,?5,?5,?6)",
-                params![guess, crate::meta::names::sort_title(&guess), plat, user_id, now(), json!({"platform_set": !plat.is_empty()}).to_string()])?;
+                params![guess, crate::meta::names::sort_title(&guess), plat, user_id, now(), json!({"platform_set": !platform.is_empty()}).to_string()])?;
             game_id = Some(tx.last_insert_rowid());
         }
         let g = game_id.unwrap();

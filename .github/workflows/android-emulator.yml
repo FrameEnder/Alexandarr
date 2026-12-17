@@ -1,0 +1,48 @@
+name: Android on a virtual phone
+
+# Uses the real app on an emulator: connects, uploads with the system file picker, and downloads.
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", "ui/**", ".github/workflows/android-emulator.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm ci && npm run build
+        working-directory: ui
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            server/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('server/Cargo.lock') }}
+      - run: cargo build --locked
+        working-directory: server
+      - run: chmod +x gradlew && ./gradlew --no-daemon assembleDebug
+        working-directory: android
+      - run: npm install --no-save --prefix android/emulator playwright-core
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          script: bash android/emulator/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: emulator, path: out }

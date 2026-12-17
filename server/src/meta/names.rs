@@ -6,7 +6,8 @@ macro_rules! re { ($n:ident, $r:expr) => { static $n: LazyLock<Regex> = LazyLock
 
 re!(GROUPS, r"[\(\[\{][^\)\]\}]*[\)\]\}]");
 re!(VERSION, r"(?i)(?:^|[\s_\-\.\(\[])(v\.?\s?\d+(?:[\._]\d+)*[a-z]?|build[\s_\.]?\d+|\d+[\._]\d+[\._]\d+(?:[\._]\d+)*[a-z]?|\d+\.\d+[a-z]?)(?:$|[\s_\-\.\)\]])");
-re!(NOISE, r"(?i)\b(setup|installer|install|gog|steam|steamrip|repack|portable|drm[\s\-]?free|win(?:dows)?(?:32|64)?|linux|macos|osx|x64|x86|amd64|multi\d*|update|retail|full game)\b");
+re!(NOISE, r"(?i)\b(setup|installer|install|gog|steam|steamrip|repack|portable|drm[\s\-]?free|win(?:dows)?(?:32|64)?|linux|macos|osx|x64|x86|amd64|multi\d*|update|retail|full game|fpkg|ps[45]|(?:CUSA|PPSA|PCS[A-H]|B[CL][EJKU][SDM]|NP[EHJKU][A-Z]|U[CL][EJKU][SM])[\s\-]?\d{5})\b");
+re!(SONY, r"\b(CUSA|PPSA|PCS[A-H]|B[CL][EJKU][SDM]|NP[EHJKU][A-Z]|U[CL][EJKU][SM])[ _-]?\d{5}");
 re!(CAMEL, r"([a-z])([A-Z0-9])|([A-Z])([A-Z][a-z])");
 re!(EDITION, r"(?i)\b(game of the year|goty|definitive|complete|enhanced|ultimate|deluxe|gold|special|remastered|anniversary|collector'?s|director'?s cut|standard|digital)\b( edition)?|\bedition\b");
 
@@ -29,6 +30,8 @@ pub const ROMS: &[(&str, &str, &str, u32)] = &[
     ("wux", "Wii U", "Nintendo - Wii U", 41),
     ("nsp", "Nintendo Switch", "Nintendo - Nintendo Switch", 130),
     ("xci", "Nintendo Switch", "Nintendo - Nintendo Switch", 130),
+    ("nsz", "Nintendo Switch", "Nintendo - Nintendo Switch", 130),
+    ("xcz", "Nintendo Switch", "Nintendo - Nintendo Switch", 130),
     ("gb", "Game Boy", "Nintendo - Game Boy", 33),
     ("gbc", "Game Boy Color", "Nintendo - Game Boy Color", 22),
     ("gba", "Game Boy Advance", "Nintendo - Game Boy Advance", 24),
@@ -75,13 +78,69 @@ pub const DISC: &[(&str, &str, &str, u32)] = &[
     ("xbox360", "Xbox 360", "Microsoft - Xbox 360", 12),
     ("dos", "DOS", "DOS", 13),
     ("arcade", "Arcade", "MAME", 52),
+    // An empty box art system means libretro keeps none for it.
+    ("ps4", "PlayStation 4", "", 48),
+    ("ps5", "PlayStation 5", "", 167),
+    ("xboxone", "Xbox One", "", 49),
+    ("xboxseries", "Xbox Series X|S", "", 169),
+    ("switch2", "Nintendo Switch 2", "", 508),
+    ("3do", "3DO", "The 3DO Company - 3DO", 50),
+    ("neogeo", "Neo Geo", "SNK - Neo Geo", 80),
+    ("neogeocd", "Neo Geo CD", "SNK - Neo Geo CD", 136),
+    ("sg1000", "SG-1000", "Sega - SG-1000", 84),
+    ("atarist", "Atari ST", "Atari - ST", 63),
+    ("atari5200", "Atari 5200", "Atari - 5200", 66),
+    ("intellivision", "Intellivision", "Mattel - Intellivision", 67),
+    ("colecovision", "ColecoVision", "Coleco - ColecoVision", 68),
+    ("vectrex", "Vectrex", "GCE - Vectrex", 70),
+    ("msx", "MSX", "Microsoft - MSX", 27),
+    ("zxspectrum", "ZX Spectrum", "Sinclair - ZX Spectrum", 26),
+    ("amstradcpc", "Amstrad CPC", "Amstrad - CPC", 25),
+    ("android", "Android", "", 34),
 ];
+/// The order people pick from: by maker, newest last.
+const ORDER: &[&str] = &[
+    "PC (Windows)", "Linux", "macOS", "DOS", "Android",
+    "PlayStation", "PlayStation 2", "PlayStation 3", "PlayStation 4", "PlayStation 5", "PlayStation Portable", "PlayStation Vita",
+    "Xbox", "Xbox 360", "Xbox One", "Xbox Series X|S",
+    "NES", "Famicom Disk System", "SNES", "Nintendo 64", "GameCube", "Wii", "Wii U", "Nintendo Switch", "Nintendo Switch 2",
+    "Game Boy", "Game Boy Color", "Game Boy Advance", "Nintendo DS", "Nintendo 3DS", "Virtual Boy",
+    "SG-1000", "Master System", "Mega Drive / Genesis", "Sega CD", "Sega 32X", "Saturn", "Dreamcast", "Game Gear",
+    "Atari 2600", "Atari 5200", "Atari 7800", "Atari Lynx", "Atari Jaguar", "Atari ST",
+    "Arcade", "Neo Geo", "Neo Geo CD", "Neo Geo Pocket", "Neo Geo Pocket Color", "TurboGrafx-16", "3DO", "WonderSwan", "WonderSwan Color",
+    "Intellivision", "ColecoVision", "Vectrex", "Amiga", "Amstrad CPC", "Commodore 64", "MSX", "ZX Spectrum",
+];
+/// Consoles whose games are mostly sold on Steam too, so its details and art fit them.
+pub fn is_modern(p: &str) -> bool { matches!(p, "PlayStation 3" | "PlayStation 4" | "PlayStation 5" | "Xbox 360" | "Xbox One" | "Xbox Series X|S" | "Nintendo Switch" | "Nintendo Switch 2" | "PlayStation Vita") }
+
+/// Sony prints a product code on everything, and its letters name the console.
+pub fn sony_code(name: &str) -> Option<&'static str> {
+    let n = name.to_uppercase();
+    let c = SONY.captures(&n)?;
+    Some(match &c[1][..2] { "CU" => "PlayStation 4", "PP" => "PlayStation 5", "PC" => "PlayStation Vita", "UL" | "UC" => "PlayStation Portable", "SL" | "SC" => return None, _ => "PlayStation 3" })
+}
+
+/// A package file's first bytes tell a PlayStation package from a Mac installer.
+pub fn pkg_platform(head: &[u8]) -> Option<&'static str> {
+    match head.get(..4)? {
+        b"\x7fCNT" => Some("PlayStation 4"),
+        b"\x7fFIH" => Some("PlayStation 5"),
+        b"\x7fPKG" => Some(if head.get(6..8) == Some(&[0, 1]) { "PlayStation 3" } else { "PlayStation Vita" }),
+        b"xar!" => Some("macOS"),
+        _ => None,
+    }
+}
+
+/// The console of an upload when its largest file has an extension only one console uses.
+pub fn platform_by_ext<'a>(files: impl Iterator<Item = (&'a str, u64)>) -> Option<&'static str> {
+    let (mut total, mut best) = (0, ("", 0));
+    for (p, s) in files { total += s; if s > best.1 { best = (p, s); } }
+    let e = ext(best.0);
+    ROMS.iter().find(|r| r.0 == e).filter(|_| best.1 * 2 > total).map(|r| r.1)
+}
 
 pub fn platforms() -> Vec<&'static str> {
-    let mut v = vec!["PC (Windows)", "Linux", "macOS"];
-    for p in ROMS.iter().chain(DISC) { if !v.contains(&p.1) { v.push(p.1); } }
-    v.push("Other");
-    v
+    ORDER.iter().copied().chain(["Other"]).collect()
 }
 
 pub fn platform_info(name: &str) -> Option<(&'static str, u32)> {
@@ -265,8 +324,22 @@ mod tests {
             ("celeste-linux.zip", true, "Celeste"),
             ("S.T.A.L.K.E.R. Shadow of Chernobyl", false, "S.T.A.L.K.E.R. Shadow of Chernobyl"),
         ] { assert_eq!(clean_title(n, file), want, "{n}"); }
+        assert_eq!(clean_title("Amber_Road_CUSA12345_v1.02_[PS4].pkg", true), "Amber Road");
+        assert_eq!(clean_title("PPSA01234 - Amber Road", false), "Amber Road");
         assert_eq!(version_in("setup_stardew_valley_1.5.6.1988831614_(53038).exe"), "1.5.6.1988831614");
         assert_eq!(version_in("Portal 2"), "");
+    }
+    #[test]
+    fn platform_list() {
+        for p in ROMS.iter().chain(DISC) { assert!(ORDER.contains(&p.1), "{} is missing from ORDER", p.1); }
+        for p in ["PlayStation 4", "PlayStation 5"] { assert!(platforms().contains(&p) && platform_info(p).is_some()); }
+        assert_eq!(sony_code("Amber Road [CUSA12345]"), Some("PlayStation 4"));
+        assert_eq!(sony_code("ppsa01234-app"), Some("PlayStation 5"));
+        assert_eq!(sony_code("Portal 2"), None);
+        assert_eq!(pkg_platform(b"\x7fCNT\0\0\0\0"), Some("PlayStation 4"));
+        assert_eq!(pkg_platform(b"xar!\0\x1c\0\x01"), Some("macOS"));
+        assert_eq!(platform_by_ext([("a/x.nsz", 90), ("b.txt", 5)].into_iter()), Some("Nintendo Switch"));
+        assert_eq!(platform_by_ext([("readme.md", 5), ("game.dll", 500)].into_iter()), None);
     }
     #[test]
     fn compare() {

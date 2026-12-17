@@ -1,27 +1,71 @@
-import { useEffect, useState } from 'react';
-import { bytes, count, left, native, useGet } from './api';
-import { A, Empty, Ext, Field, go, Icon, mover, useAction, useApp, useRoute } from './kit';
-import type { FullGame, Picked, Transfer } from './types';
+import { useEffect, useMemo, useState } from 'react';
+import { api, bytes, count, left, native, useGet } from './api';
+import { A, Confirm, Empty, Ext, Field, go, Icon, mover, useAction, useApp, useRoute } from './kit';
+import { bundle, group, isJunk, platformOf, type Loose } from './group';
+import type { FullGame, Picked, PickKind, Transfer } from './types';
+
+const asLoose = (p: Picked): Loose => ({ token: p.token, name: p.name, size: p.size, dir: p.dir ?? '' });
+
+/** The check before a batch goes up: which games, and which are already there. */
+function Batch({ files, skipped, onBack }: { files: Loose[]; skipped: number; onBack: () => void }) {
+  const { server, toast } = useApp();
+  const [one, setOne] = useState(false);
+  const games = useMemo(() => (one ? [bundle(files[0].dir.split('/')[0] || files[0].name.replace(/\.[^.]+$/, ''), files)] : group(files)), [files, one]);
+  const [known, setKnown] = useState<Set<string> | null>(null);
+  const [off, setOff] = useState<Set<number>>(new Set());
+  const [platform, setPlatform] = useState('');
+  const run = useAction();
+  useEffect(() => { let live = true; api<{ known: number[] }>('POST', '/uploads/check', { files: files.map(({ name, size }) => ({ name, size })) }).then((r) => { if (live) setKnown(new Set(r.known.map((i) => files[i].token))); }).catch(() => { if (live) setKnown(new Set()); }); return () => { live = false; }; }, [files]);
+  const have = useMemo(() => games.map((g) => !!known && g.files.every((f) => known.has(f.token))), [games, known]);
+  useEffect(() => setOff(new Set(have.flatMap((h, i) => (h ? [i] : [])))), [have]);
+  const on = games.filter((_, i) => !off.has(i));
+  const size = on.reduce((a, g) => a + g.size, 0);
+  const flip = (i: number) => setOff((s) => { const n = new Set(s); if (!n.delete(i)) n.add(i); return n; });
+  const dupes = have.filter(Boolean).length;
+  return <form className="form" onSubmit={(e) => { e.preventDefault(); void run.do(async () => {
+    await mover.startUploads(on.map((g) => ({ items: g.items, name: g.name, size: g.size, title: '', label: '', platform: platform || platformOf(g), game_id: null })));
+    toast(on.length === 1 ? 'Upload started' : `${on.length} uploads queued`); go('/transfers');
+  }); }}>
+    <div className="picked"><div><b>{count(games.length, 'game')} from {count(files.length, 'file')}</b><small>{[dupes ? `${dupes} already in the archive` : '', skipped ? `${count(skipped, 'other file')} left out, such as saves, pictures and notes` : ''].filter(Boolean).join('. ') || 'Each gets its own listing.'}</small></div><button type="button" onClick={onBack}>Choose again</button></div>
+    <div className="bar batchbar"><label className="check"><input type="checkbox" checked={!on.length ? false : on.length === games.length} ref={(x) => { if (x) x.indeterminate = on.length > 0 && on.length < games.length; }} onChange={() => setOff(on.length === games.length ? new Set(games.map((_, i) => i)) : new Set())} />Select all</label>
+      <label className="check"><input type="checkbox" checked={one} onChange={(e) => setOne(e.target.checked)} />These files are all one game</label></div>
+    <ul className="batch">{games.map((g, i) => <li key={g.files[0].token}><label><input type="checkbox" checked={!off.has(i)} onChange={() => flip(i)} /><span><b>{g.name}</b>{(g.files.length > 1 || have[i] || platformOf(g)) && <small>{[platform || platformOf(g), g.files.length > 1 ? count(g.files.length, 'file') : '', have[i] ? 'Already in the archive' : ''].filter(Boolean).join(', ')}</small>}</span><span className="num">{bytes(g.size)}</span></label></li>)}</ul>
+    <Field label="Platform" hint="Leave on automatic for a mixed set. Disc images such as ISO, BIN and CHD are recognized when their folder is named after the console, such as PS2. Otherwise choose one here."><select value={platform} onChange={(e) => setPlatform(e.target.value)}><option value="">Detect automatically</option>{server.platforms.map((x) => <option key={x}>{x}</option>)}</select></Field>
+    <footer className="sticky"><button className="primary" disabled={run.busy || !on.length || !known}>{on.length === 1 ? `Upload ${bytes(size)}` : `Upload ${on.length} games, ${bytes(size)}`}</button></footer>
+  </form>;
+}
 
 export function UploadPage() {
   const { q } = useRoute();
-  const { server } = useApp();
+  const { server, toast } = useApp();
   const gid = q.get('game');
   const { data: game } = useGet<FullGame>(gid ? `/games/${gid}` : null);
-  const [p, set] = useState<Picked | null>(null);
+  const [p, set] = useState<Picked[]>([]);
+  const [batch, setBatch] = useState<{ files: Loose[]; skipped: number } | null>(null);
   const [o, put] = useState({ title: '', label: '', platform: '' });
   const run = useAction();
-  const pick = (k: 'file' | 'folder') => run.do(async () => { const r = await mover.pick(k); if (r) set(r); });
+  const pick = (k: PickKind) => run.do(async () => {
+    const r = await mover.pick(k);
+    if (!r.length) return;
+    if (gid || k === 'folder' || (k === 'files' && r.length === 1)) { set(r); return; }
+    const all = r.map(asLoose), files = k === 'each' ? all.filter((f) => !isJunk(f)) : all;
+    if (!files.length) { toast('There are no game files in that folder.', true); return; }
+    setBatch({ files, skipped: all.length - files.length });
+  });
+  const size = p.reduce((a, x) => a + x.size, 0);
+  const whole = p.length > 1 ? bundle(game?.title ?? p[0].name, p.map(asLoose)) : null;
+  const choice = (k: PickKind, title: string, text: string) => <button disabled={run.busy} onClick={() => pick(k)}><Icon n="up" s={34} /><b>{title}</b><small>{text}</small></button>;
   return <div className="wrap narrow">
-    <h1>{game ? `New version of ${game.title}` : 'Upload a game'}</h1>
-    <p className="soft">{game ? 'It joins the existing listing, beside the other versions.' : 'Choose one file, such as an installer or a ROM, or the whole game folder. The listing is made for you.'}</p>
-    {!p ? <div className="picks"><button disabled={run.busy} onClick={() => pick('folder')}><Icon n="up" s={34} /><b>Choose a folder</b><small>An installed game, or anything with several files</small></button><button disabled={run.busy} onClick={() => pick('file')}><Icon n="up" s={34} /><b>Choose a file</b><small>An installer, archive, disc image or ROM</small></button></div>
-      : <form className="form" onSubmit={(e) => { e.preventDefault(); void run.do(async () => { await mover.startUpload({ token: p.token, ...o, game_id: gid ? +gid : null }); go('/transfers'); }); }}>
-        <div className="picked"><div><b>{p.name}</b><small>{p.kind === 'folder' ? `${count(p.files, 'file')}, ` : ''}{bytes(p.size)}</small></div><button type="button" onClick={() => set(null)}>Choose something else</button></div>
+    <h1>{game ? `New version of ${game.title}` : 'Upload games'}</h1>
+    <p className="soft">{game ? 'It joins the existing listing, beside the other versions.' : 'The listings are made for you, with artwork and details.'}</p>
+    {batch ? <Batch files={batch.files} skipped={batch.skipped} onBack={() => setBatch(null)} />
+      : !p.length ? <div className="picks">{choice('files', 'Choose files', gid ? 'Several files go up together as one version' : 'One or many. Each ROM, installer or disc image becomes a game')}{choice('folder', 'Choose a game folder', 'The whole folder is one game, such as an installed PC game')}{!gid && choice('each', 'Choose a folder of ROMs', 'Every game in it gets its own listing, subfolders included')}</div>
+      : <form className="form" onSubmit={(e) => { e.preventDefault(); void run.do(async () => { await mover.startUploads([{ items: whole ? whole.items : [{ token: p[0].token, path: p[0].name }], name: whole ? whole.name : p[0].name, size, ...o, game_id: gid ? +gid : null }]); go('/transfers'); }); }}>
+        <div className="picked"><div><b>{whole ? count(p.length, 'file') : p[0].name}</b><small>{p[0].kind === 'folder' ? `${count(p[0].files, 'file')}, ` : ''}{bytes(size)}</small></div><button type="button" onClick={() => set([])}>Choose something else</button></div>
         {!game && <Field label="Title" hint="Leave empty to work it out from the name and the files."><input value={o.title} onChange={(e) => put({ ...o, title: e.target.value })} /></Field>}
         <Field label="Version" hint="For example 1.5.2, Director's Cut or Japanese. Optional."><input value={o.label} onChange={(e) => put({ ...o, label: e.target.value })} /></Field>
         {!game && <Field label="Platform" hint="Needed only for disc images such as ISO and BIN, which many consoles share."><select value={o.platform} onChange={(e) => put({ ...o, platform: e.target.value })}><option value="">Detect automatically</option>{server.platforms.map((x) => <option key={x}>{x}</option>)}</select></Field>}
-        <footer><button className="primary" disabled={run.busy}>Upload {bytes(p.size)}</button></footer>
+        <footer><button className="primary" disabled={run.busy}>Upload {bytes(size)}</button></footer>
       </form>}
   </div>;
 }
@@ -49,11 +93,21 @@ function One({ t }: { t: Transfer }) {
 
 export function TransfersPage() {
   const { transfers } = useApp();
-  const live = transfers.filter((t) => t.state !== 'done'), done = transfers.filter((t) => t.state === 'done');
+  const run = useAction();
+  const done = transfers.filter((t) => t.state === 'done');
+  const rank = { running: 0, finishing: 0, scanning: 0, error: 1, queued: 2, paused: 2, done: 3 };
+  const live = transfers.filter((t) => t.state !== 'done').sort((a, b) => rank[a.state] - rank[b.state] || a.at - b.at);
+  const ids = (f: (t: Transfer) => boolean) => live.filter(f).map((t) => t.id);
+  const going = ids((t) => t.state !== 'paused' && t.state !== 'error' && t.state !== 'finishing'), held = ids((t) => t.state === 'paused' || t.state === 'error');
+  const act = (list: string[], a: 'pause' | 'resume' | 'cancel' | 'remove') => run.do(() => mover.transferAction(list, a));
+  const [ask, setAsk] = useState(false);
   return <div className="wrap narrow"><h1>{native ? 'Downloads and uploads' : 'Uploads'}</h1>
-    {!transfers.length && <Empty title="Nothing here yet"><p>{native ? 'Downloads and uploads show their progress here. They can be paused, and carry on after a restart.' : 'Uploads from this browser show their progress here. Keep the tab open until they finish.'}</p><p><A to="/upload" className="btn primary">Upload a game</A></p></Empty>}
-    {live.length > 0 && <ul className="xfers">{live.map((t) => <One key={t.id} t={t} />)}</ul>}
-    {done.length > 0 && <><h2 className="sec">Finished</h2><ul className="xfers">{done.map((t) => <One key={t.id} t={t} />)}</ul></>}
+    {!transfers.length && <Empty title="Nothing here yet"><p>{native ? 'Downloads and uploads show their progress here. They can be paused, and carry on after a restart.' : 'Uploads from this browser show their progress here. Keep the tab open until they finish.'}</p><p><A to="/upload" className="btn primary">Upload games</A></p></Empty>}
+    {live.length > 1 && <div className="bar allbar"><span>{live.length.toLocaleString()} left, {bytes(live.reduce((a, t) => a + t.size - t.done, 0))}</span><div className="btns">{going.length > 0 && <button disabled={run.busy} onClick={() => act(going, 'pause')}>Pause all</button>}{held.length > 0 && <button disabled={run.busy} onClick={() => act(held, 'resume')}>Resume all</button>}<button disabled={run.busy} onClick={() => setAsk(true)}>Cancel all</button></div></div>}
+    {live.length > 0 && <ul className="xfers">{live.slice(0, 40).map((t) => <One key={t.id} t={t} />)}</ul>}
+    {live.length > 40 && <p className="soft center more">and {(live.length - 40).toLocaleString()} more waiting</p>}
+    {done.length > 0 && <><div className="bar donebar"><h2 className="sec">{done.length > 1 ? `Finished (${done.length.toLocaleString()})` : 'Finished'}</h2>{done.length > 1 && <button disabled={run.busy} onClick={() => act(done.map((t) => t.id), 'remove')}>Clear list</button>}</div><ul className="xfers">{done.slice(0, 40).map((t) => <One key={t.id} t={t} />)}</ul>{done.length > 40 && <p className="soft center more">and {(done.length - 40).toLocaleString()} earlier</p>}</>}
+    {ask && <Confirm title={`Cancel ${count(live.length, 'transfer')}?`} yes="Cancel all" danger onClose={() => setAsk(false)} onYes={() => mover.transferAction(live.map((t) => t.id), 'cancel')}><p>What has finished stays. Anything part-way is discarded.</p></Confirm>}
   </div>;
 }
 
