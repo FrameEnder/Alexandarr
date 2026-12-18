@@ -131,8 +131,26 @@ function visible(el: Element) {
 }
 export const candidates = () => [...scope().querySelectorAll<HTMLElement>(FOCUSABLE)].filter(visible);
 
-export function focus(el: HTMLElement | null | undefined) {
+/** Lets a text box bring up the on-screen keyboard again. */
+function typing(el: HTMLElement) {
+  const was = el.dataset.padIm;
+  if (was === undefined) return;
+  if (was) el.setAttribute('inputmode', was); else el.removeAttribute('inputmode');
+  delete el.dataset.padIm;
+}
+
+/**
+ * Moving onto a text box with the controller doesn't open the on-screen keyboard, which would take
+ * over the D-pad on a handheld. A opens it. `type` opens it straight away, for Y and search.
+ */
+export function focus(el: HTMLElement | null | undefined, type = false) {
   if (!el) return;
+  if (el.matches(TEXT) && !type && el.dataset.padIm === undefined && document.activeElement !== el) {
+    el.dataset.padIm = el.getAttribute('inputmode') ?? '';
+    el.setAttribute('inputmode', 'none');
+    el.addEventListener('blur', () => typing(el), { once: true });
+  }
+  if (type) typing(el);
   el.focus({ preventScroll: true });
   el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -190,7 +208,7 @@ export function back() {
 function press() {
   const el = document.activeElement as HTMLElement | null;
   if (!el || el === document.body) { move('down'); return; }
-  if (el.matches(TEXT)) { el.blur(); el.focus(); return; }
+  if (el.matches(TEXT)) { typing(el); el.blur(); el.focus(); return; }
   if (el instanceof HTMLSelectElement) { try { el.showPicker(); } catch { /* left and right change it */ } return; }
   el.click();
   if (el.tagName === 'SUMMARY') setTimeout(() => focus(el.parentElement?.querySelector<HTMLElement>('.pop a, .pop button')), 0);
@@ -208,7 +226,7 @@ function base(b: Btn) {
     case 'a': press(); break;
     case 'b': back(); break;
     case 'x': document.querySelector<HTMLElement>('[data-pad-x]')?.click(); break;
-    case 'y': { const s = document.querySelector<HTMLInputElement>('main input[type=search], .storebar input[type=search]'); if (s) focus(s); else location.hash = '/search'; break; }
+    case 'y': { const s = document.querySelector<HTMLInputElement>('main input[type=search], .storebar input[type=search]'); if (s) focus(s, true); else location.hash = '/search'; break; }
     case 'lb': case 'rb': if (cycle('.head nav a', (e) => e.getAttribute('aria-current') === 'page', b === 'rb' ? 1 : -1)) (document.activeElement as HTMLElement)?.blur(); break;
     case 'lt': case 'rt': cycle('main .tabs [aria-selected]', (e) => e.getAttribute('aria-selected') === 'true', b === 'rt' ? 1 : -1); break;
     case 'start': { const s = document.querySelector<HTMLElement>('.who summary'); if (s) { focus(s); press(); } break; }

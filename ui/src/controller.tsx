@@ -118,7 +118,7 @@ export function DualBottom() {
   useEffect(() => listen((m) => { if (m.t === 'hello') { send({ t: 'select', id: sel.current }); send({ t: 'open', id: openRef.current }); } }), []);
   useEffect(() => onPad((b) => {
     if (b === 'lb' || b === 'rb') { go(b === 'rb' ? 1 : -1); return true; }
-    if (b === 'y') { show(null); setTab('search'); setTimeout(() => focus(document.querySelector<HTMLElement>('.ds input')), 30); return true; }
+    if (b === 'y') { show(null); setTab('search'); setTimeout(() => focus(document.querySelector<HTMLElement>('.ds input'), true), 30); return true; }
     if (b === 'b' && openRef.current !== null && !document.querySelector('dialog[open]') && !(document.activeElement as HTMLElement)?.matches?.('input')) { show(null); return true; }
     if (b === 'select') { show(null); setTab('downloads'); return true; }
     if (b === 'start') return true;
