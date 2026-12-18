@@ -10,4 +10,5 @@
     screen: n.screen(), dualSend: (m) => n.dual(String(m)), onDual: on('dual') };
   for (const f of ['request', 'servers', 'probe', 'connect', 'useServer', 'forgetServer', 'pick', 'startUploads', 'startDownload', 'transfers', 'transferAction', 'settings', 'setSettings', 'pickDownloadDir', 'checkUpdate', 'installUpdate']) api[f] = (...a) => call(f, ...a);
   window.alexandarr = api;
+  if (n.insetTop) document.documentElement.style.setProperty('--inset-top', `${n.insetTop()}px`);
 })();

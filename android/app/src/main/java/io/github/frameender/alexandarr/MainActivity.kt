@@ -50,8 +50,13 @@ class MainActivity : Activity() {
         web = makeWeb(this)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0C111D")); addView(web, ViewGroup.LayoutParams(-1, -1)) }
         root.setOnApplyWindowInsetsListener { v, i ->
-            if (Build.VERSION.SDK_INT >= 30) { val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()); v.setPadding(b.left, b.top, b.right, b.bottom) }
-            else @Suppress("DEPRECATION") v.setPadding(i.systemWindowInsetLeft, i.systemWindowInsetTop, i.systemWindowInsetRight, i.systemWindowInsetBottom)
+            // The page draws to the top edge; its header leaves room for a camera cutout or status bar
+            // itself, so the space doesn't show as an empty band.
+            val top: Int
+            if (Build.VERSION.SDK_INT >= 30) { val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()); top = b.top; v.setPadding(b.left, 0, b.right, b.bottom) }
+            else @Suppress("DEPRECATION") { top = i.systemWindowInsetTop; v.setPadding(i.systemWindowInsetLeft, 0, i.systemWindowInsetRight, i.systemWindowInsetBottom) }
+            insetTop = (top / resources.displayMetrics.density).toInt()
+            js(web, "document.documentElement.style.setProperty('--inset-top','${insetTop}px')")
             if (Build.VERSION.SDK_INT >= 30) WindowInsets.CONSUMED else @Suppress("DEPRECATION") i.consumeSystemWindowInsets()
         }
         setContentView(root)
@@ -100,6 +105,8 @@ class MainActivity : Activity() {
 
     private fun views() = listOfNotNull(web, secondWeb)
     private fun js(v: WebView, s: String) = runOnUiThread { if (!isDestroyed) v.evaluateJavascript(s, null) }
+    @Volatile private var insetTop = 0
+
     private fun event(ch: String, json: String) = views().forEach { js(it, "window.__alxEvent&&__alxEvent('$ch',$json)") }
 
     // ---- Two screens ----
@@ -209,6 +216,7 @@ class MainActivity : Activity() {
     private inner class Bridge(private val view: WebView) {
         @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
         @JavascriptInterface fun screen(): String = role(view)
+        @JavascriptInterface fun insetTop(): Int = if (view === web) insetTop else 0
         /** A message for the page on the other screen. */
         @JavascriptInterface fun dual(msg: String) {
             val m = runCatching { JSONObject(msg) }.getOrNull() ?: return

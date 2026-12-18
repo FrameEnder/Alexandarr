@@ -107,9 +107,8 @@ function CoverWall({ games, onRemove }: { games: Game[]; onRemove?: (g: Game) =>
 }
 
 /** The game list down the left. */
-function Side({ data, at, local, reload, filter, setFilter }: { data: LibData; at: number | null; local: Map<number, Transfer>; reload: () => void; filter: Filter; setFilter: (f: Filter) => void }) {
+function Side({ data, at, local, reload, filter, setFilter, q, setQ }: { data: LibData; at: number | null; local: Map<number, Transfer>; reload: () => void; filter: Filter; setFilter: (f: Filter) => void; q: string; setQ: (q: string) => void }) {
   const [shut, setShut] = stored<string[]>('alx.libshut', []);
-  const [q, setQ] = useState('');
   const [making, make] = useState(false);
   const has = (g: LibGame) => (native ? local.has(g.id) : !!g.downloaded_at);
   const words = q.trim().toLowerCase();
@@ -119,18 +118,26 @@ function Side({ data, at, local, reload, filter, setFilter }: { data: LibData; a
   const groups: [string, string, LibGame[]][] = [['fav', 'Favorites', shown.filter((g) => g.favorite)],
     ...data.collections.map((c) => [`c${c.id}`, c.name, shown.filter((g) => g.collections.includes(c.id))] as [string, string, LibGame[]]),
     ['rest', filter === 'all' ? 'Everything else' : 'Uncategorized', shown.filter((g) => !g.favorite && !g.collections.length)]];
+  const filters = FILTERS.filter(([k]) => k !== 'device' || native);
+  const where = native?.platform === 'android' ? 'On this device' : 'On this computer';
   const toggle = (k: string) => setShut(shut.includes(k) ? shut.filter((x) => x !== k) : [...shut, k]);
   return <aside className="lib-side" aria-label="Your games">
     <A to="/library" className={`lib-home${at === null ? ' on' : ''}`}><Icon n="grid" s={18} />Home</A>
     <div className="lib-find">
-      <select value={filter} onChange={(e) => setFilter(e.target.value as Filter)} aria-label="Show">{FILTERS.filter(([k]) => k !== 'device' || native).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select>
-      <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name" aria-label="Search your games" />
+      {/* On a phone: a heading with the new-collection button, and filter chips in place of the list. */}
+      <div className="lib-mhead"><h1>Library</h1><button className="ghost" onClick={() => make(true)} aria-label="New collection" title="New collection"><Icon n="plus" s={22} /></button></div>
+      <select value={filter} onChange={(e) => setFilter(e.target.value as Filter)} aria-label="Show">{filters.map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select>
+      <label className="lib-search"><Icon n="search" s={18} /><input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search your games" aria-label="Search your games" /></label>
+      <div className="lib-chips" role="radiogroup" aria-label="Show">{filters.map(([k, n]) => <button key={k} role="radio" aria-checked={filter === k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>{n}</button>)}</div>
     </div>
     <div className="lib-list">
-      {groups.filter(([k, , l]) => l.length || k.startsWith('c')).map(([k, name, l]) => <section key={k}>
-        <button className="lib-group" aria-expanded={!shut.includes(k)} onClick={() => toggle(k)}><Icon n="caret" s={16} />{name}<small>({l.length})</small></button>
+      {groups.filter(([k, , l]) => l.length || (k.startsWith('c') && !words && filter === 'mine')).map(([k, name, l]) => <section key={k}>
+        <div className="lib-ghead"><button className="lib-group" aria-expanded={!shut.includes(k)} onClick={() => toggle(k)}><Icon n="caret" s={16} />{name}<small>({l.length})</small></button>
+          {k.startsWith('c') && <A to={`/library/collection/${k.slice(1)}`} className="lib-all">See all</A>}</div>
         {!shut.includes(k) && l.map((g) => <A key={g.id} to={`/library/game/${g.id}`} className={`lib-row${g.id === at ? ' on' : ''}${has(g) ? '' : ' dim'}`} title={g.title}>
-          {g.art.cover ? <img src={img(g.art.cover, 64)} alt="" loading="lazy" /> : <span className="blank" />}<span>{g.title}</span>{local.has(g.id) && <i className="here" aria-label="On this device" />}</A>)}
+          {g.art.cover ? <img src={img(g.art.cover, 120)} alt="" loading="lazy" /> : <span className="blank" />}
+          <span className="lib-name"><span>{g.title}</span><small>{g.platform}{local.has(g.id) ? `, ${where.toLowerCase()}` : g.played ? ', played' : ''}</small></span>
+          {local.has(g.id) && <i className="here" aria-label={where} />}</A>)}
       </section>)}
       {!shown.length && <p className="soft lib-none">{words ? 'No games by that name.' : filter === 'mine' ? 'Favorite, download or collect games and they show up here.' : 'Nothing here yet.'}</p>}
     </div>
@@ -139,9 +146,10 @@ function Side({ data, at, local, reload, filter, setFilter }: { data: LibData; a
   </aside>;
 }
 
-function Shelf({ title, to, games, big }: { title: string; to?: string; games: LibGame[]; big?: boolean }) {
+function Shelf({ title, to, games, big, wide }: { title: string; to?: string; games: LibGame[]; big?: boolean; wide?: boolean }) {
   if (!games.length) return null;
-  return <section className="lib-shelf">
+  // Wide-only shelves repeat what the list below them shows on a phone, so phones skip them.
+  return <section className={`lib-shelf${wide ? ' wide-only' : ''}`}>
     <header><h2>{to ? <A to={to}>{title}</A> : title}</h2><small>({games.length})</small></header>
     <div className={`lib-track${big ? ' big' : ''}`}>{games.map((g) => <A key={g.id} to={`/library/game/${g.id}`} className="lib-cap" title={g.title}><Cover g={g as unknown as Game} w={big ? 260 : 200} /><span>{g.title}</span></A>)}</div>
   </section>;
@@ -154,8 +162,8 @@ function Home({ data, local }: { data: LibData; local: Map<number, Transfer> }) 
   if (!live.length) return <Empty title="Your library is empty"><p>Games you favorite, mark as played, download or put in a collection gather here. Find something in the store, or show everything in the archive with the list on the left.</p><p><A to="/" className="btn primary">Go to the store</A></p></Empty>;
   return <div className="lib-homepage">
     <Shelf title="Recent games" games={recent} big />
-    <Shelf title="Favorites" games={live.filter((g) => g.favorite)} />
-    {data.collections.map((c) => <Shelf key={c.id} title={c.name} to={`/library/collection/${c.id}`} games={live.filter((g) => g.collections.includes(c.id))} />)}
+    <Shelf title="Favorites" games={live.filter((g) => g.favorite)} wide />
+    {data.collections.map((c) => <Shelf key={c.id} title={c.name} to={`/library/collection/${c.id}`} games={live.filter((g) => g.collections.includes(c.id))} wide />)}
     {native && <Shelf title={`On this ${native.platform === 'android' ? 'device' : 'computer'}`} games={live.filter((g) => local.has(g.id))} />}
   </div>;
 }
@@ -242,6 +250,7 @@ function CollectionView({ id, reload }: { id: number; reload: () => void }) {
 export function LibraryPage({ seg }: { seg: string[] }) {
   const { transfers } = useApp();
   const [filter, setFilter] = stored<Filter>('alx.libfilter', 'mine');
+  const [q, setQ] = useState('');
   const { data, error, reload } = useGet<LibData>(`/library/games${filter === 'all' ? '?all=true' : ''}`);
   const local = useMemo(() => new Map(native ? transfers.filter((t) => t.dir === 'down' && t.state === 'done' && t.game_id).map((t) => [t.game_id!, t]) : []), [transfers]);
   const game = seg[0] === 'game' ? Number(seg[1]) : null;
@@ -249,8 +258,8 @@ export function LibraryPage({ seg }: { seg: string[] }) {
   const main = useRef<HTMLDivElement>(null);
   useEffect(() => { main.current?.scrollTo(0, 0); }, [game, coll]);
   if (!data) return <Loading error={error} />;
-  return <div className={`lib${game || coll ? ' lib-picked' : ''}`}>
-    <Side data={data} at={game} local={local} reload={reload} filter={filter} setFilter={setFilter} />
+  return <div className={`lib${game || coll ? ' lib-picked' : ''}${q.trim() || filter !== 'mine' ? ' lib-narrow' : ''}`}>
+    <Side data={data} at={game} local={local} reload={reload} filter={filter} setFilter={setFilter} q={q} setQ={setQ} />
     <div className="lib-main" ref={main}>
       {(game || coll) && <A to="/library" className="lib-back"><Icon n="left" s={18} />Library</A>}
       {game ? <GameView key={game} id={game} reload={reload} /> : coll ? <CollectionView key={coll} id={coll} reload={reload} /> : <Home data={data} local={local} />}

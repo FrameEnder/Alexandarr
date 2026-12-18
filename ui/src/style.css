@@ -282,3 +282,46 @@ main.library-main { padding: 0; }
 .ds-size { display: flex; align-items: center; gap: 8px; background: var(--ink); padding: 8px 12px; border-radius: 4px; } .ds-size > span { flex: 1; } .ds-size b, .ds-size small { display: block; } .ds-size b { font-weight: 500; }
 .ds-size button { min-width: 44px; font-size: 1.2rem; } .ds-size output { min-width: 54px; text-align: center; color: var(--soft); font-size: .85rem; }
 html.pad .ds-menu :focus-visible, html.pad .ds-menu :focus { outline: 2px solid var(--amber); outline-offset: 2px; }
+
+/* The header leaves room for a phone's camera cutout or status bar when the app fills the screen. */
+.head { padding-top: var(--inset-top, 0px); }
+
+/* ---- Library on wide screens: the extra phone pieces stay hidden ---- */
+.lib-mhead, .lib-chips, .lib-name small { display: none; }
+.lib-name { min-width: 0; } .lib-name > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-ghead { display: flex; align-items: center; } .lib-ghead .lib-group { flex: 1; width: auto; }
+.lib-all { font-size: .8rem; padding: 12px 12px 6px; color: var(--soft); } .lib-all:hover { color: var(--amber); }
+.lib-search { position: relative; display: block; } .lib-search svg { position: absolute; left: 10px; top: 50%; translate: 0 -50%; color: var(--soft); pointer-events: none; }
+.lib-search input { width: 100%; padding-left: 34px !important; }
+.lib-homepage > *, .lib-shelf { min-width: 0; }
+
+/* ---- Library on a phone: one column, a heading, chips, rows you can tap with a thumb ---- */
+@media (max-width: 860px) {
+  .lib { display: flex; flex-direction: column; height: auto; }
+  .lib-side { display: contents; }
+  .lib-home, .lib-new, .lib-find select { display: none; }
+  .lib-find { order: 1; padding: 14px 16px 6px; gap: 10px; background: var(--ink); }
+  .lib-mhead { display: flex; align-items: center; justify-content: space-between; } .lib-mhead h1 { font-size: 1.6rem; }
+  .lib-mhead button { min-height: 44px; min-width: 44px; padding: 0; }
+  .lib-search input { min-height: 46px !important; font-size: 1rem; border-radius: 23px; padding-left: 40px !important; } .lib-search svg { left: 14px; }
+  .lib-chips { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px; padding: 2px 16px 8px; scrollbar-width: none; } .lib-chips::-webkit-scrollbar { display: none; }
+  .lib-chips button { flex: none; min-height: 36px; padding: 6px 14px; border-radius: 18px; background: var(--panel); color: var(--soft); font-weight: 500; font-size: .9rem; }
+  .lib-chips button.on { background: var(--amber); color: var(--amber-ink); }
+  .lib-main { order: 2; overflow: visible; padding: 0; }
+  .lib-list { order: 3; max-height: none; overflow: visible; padding: 4px 0 24px; }
+  .lib.lib-narrow:not(.lib-picked) .lib-main { display: none; }
+  .lib.lib-picked .lib-find, .lib.lib-picked .lib-list { display: none; }
+  .lib-homepage { padding: 8px 16px 4px; gap: 22px; } .lib-shelf.wide-only { display: none; }
+  .lib-track, .lib-track.big { grid-auto-columns: 118px; gap: 10px; margin: 0 -16px; padding: 0 16px 6px; scroll-snap-type: x mandatory; scrollbar-width: none; }
+  .lib-track > * { scroll-snap-align: start; } .lib-cap { font-size: .8rem; }
+  .lib-ghead { position: sticky; top: 0; z-index: 2; background: var(--ink); border-bottom: 1px solid #1f2940; padding: 0 4px; }
+  .lib-group { padding: 14px 12px 10px; font-size: .8rem; } .lib-all { padding: 14px 16px 10px; font-size: .85rem; color: var(--verdi); }
+  .lib-row { grid-template-columns: 44px 1fr auto; gap: 14px; padding: 8px 16px; min-height: 72px; font-size: 1rem; border-bottom: 1px solid #172036; }
+  .lib-row img, .lib-row .blank { width: 44px; height: 62px; border-radius: 3px; }
+  .lib-row.on { background: none; } .lib-row:active { background: var(--panel); }
+  .lib-name small { display: block; color: var(--soft); font-size: .82rem; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lib-row.dim { color: var(--text); } .lib-row.dim img { opacity: 1; }
+  .here { width: 9px; height: 9px; }
+  .lib-none { padding: 24px 16px; }
+  .lib-back { padding: 14px 16px 6px; color: var(--soft); }
+}
