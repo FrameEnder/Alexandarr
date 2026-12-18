@@ -187,6 +187,14 @@ class Engine extends EventEmitter {
     const stop = async () => { if (j.abort) { const idle = new Promise((r) => this.once(`idle:${id}`, r)); j.abort.abort(); await idle; } };
     if (action === 'resume') { if (!j.abort && j.state !== 'done') { j.state = 'queued'; j.error = undefined; this.save(j); this.changed(); this.next(); } return; }
     if (action === 'pause') { if (j.state === 'done') return; j.state = 'paused'; await stop(); j.state = 'paused'; j.error = undefined; this.save(j); this.changed(); this.next(); return; }
+    if (action === 'delete') {
+      // Deletes a finished download's folder from this computer, and nothing outside the download folder.
+      if (j.state !== 'done' || j.dir !== 'down') return this.actOne(id, 'cancel');
+      const target = path.resolve(j.target ?? ''), p = j.path && path.resolve(j.path);
+      if (!p || !j.target || !p.startsWith(target + path.sep)) throw new Error('This game is outside the download folder, so it was left alone.');
+      await fsp.rm(p, { recursive: true, force: true });
+      return this.actOne(id, 'remove');
+    }
     if (action === 'cancel' || action === 'remove') {
       this.jobs.delete(id);
       const unfinished = j.state !== 'done';

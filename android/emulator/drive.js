@@ -48,6 +48,19 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
     const id = (await ask('GET', '/games?q=pick%20two')).games[0].id;
     await w.evaluate((id) => { location.hash = `/game/${id}`; }, id); await w.click('.buy .primary'); await folder('AAGames'); await w.waitForSelector('.buy .done'); await snap('7_downloaded');
+
+    // Full screen: no status bar, so the page is as tall as the screen.
+    const tall = await w.evaluate(() => [innerHeight, screen.height]); console.log('page and screen height:', tall);
+    if (tall[0] < tall[1] - 20) throw new Error('The app is not full screen');
+
+    // Steam-style library, and deleting a game from this device.
+    await w.evaluate((id) => { location.hash = `/library/game/${id}`; }, id); await w.waitForSelector('.lib-game .onhere'); await snap('7b_library');
+    const tale = (await ask('GET', '/games?q=tale')).games[0].id;
+    await w.evaluate((id) => { location.hash = `/game/${id}`; }, tale); await w.click('.buy .primary'); await w.waitForSelector('.buy .done', { timeout: 60000 });
+    if (!execSync('adb shell ls /sdcard/AAGames').toString().includes('Tale')) throw new Error('Tale was not downloaded');
+    await w.click('.onhere >> text=Delete from this device'); await w.click('dialog >> text=Delete files'); await w.waitForSelector('.buy .primary');
+    const left = execSync('adb shell ls /sdcard/AAGames').toString(); console.log('after deleting Tale:', left.trim().replace(/\s+/g, ', '));
+    if (left.includes('Tale')) throw new Error('Tale is still on the device');
     // A controller: Android's gamepad keys reach the page as buttons.
     const key = (k) => execSync(`adb shell input gamepad keyevent KEYCODE_${k}`);
     await w.evaluate(() => { location.hash = '/'; }); await w.waitForSelector('.storebar'); await wait(800);
@@ -72,6 +85,18 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     for (let i = 0; i < 4 && !(await top.$('.duo-in')); i++) { key('DPAD_RIGHT'); await top.waitForSelector('.duo-in', { timeout: 8000 }).catch(() => {}); }
     await top.waitForSelector('.duo-in', { timeout: 5000 }); await wait(1200);
     const shown = await top.innerText('.duo header'); console.log('upper screen shows:', shown.split('\n')[0]);
+    // The chosen tile is marked, the upper screen follows the next one, the triggers zoom, Start opens settings.
+    const chosen = () => bottom.evaluate(() => document.querySelector('.ds-tile.on')?.dataset.id);
+    const first = await chosen();
+    key('DPAD_RIGHT'); await wait(800);
+    const second = await chosen();
+    await top.waitForFunction((id) => document.querySelector('.duo')?.dataset.id === id, second, { timeout: 8000 });
+    const cols = () => bottom.evaluate(() => getComputedStyle(document.querySelector('.ds')).getPropertyValue('--cols'));
+    const c0 = await cols(); key('BUTTON_R2'); await wait(400); const c1 = await cols();
+    console.log('highlight', first, '->', second, '| columns', c0, '->', c1);
+    if (!first || !second || first === second || c0 === c1) throw new Error('Highlight, upper screen or zoom did not follow');
+    key('BUTTON_START'); await bottom.waitForSelector('.ds-menu[open]'); fs.writeFileSync('out/9_settings.png', await bottom.screenshot());
+    key('BUTTON_B'); await wait(500); if (await bottom.$('.ds-menu[open]')) throw new Error('B did not close the settings');
     key('BUTTON_A'); await bottom.waitForSelector('.ds-open'); await top.waitForSelector('.duo-body'); await wait(800);
     await snap('9_upper'); fs.writeFileSync('out/9_lower.png', await bottom.screenshot());
     key('BUTTON_B'); await bottom.waitForSelector('.ds-grid');

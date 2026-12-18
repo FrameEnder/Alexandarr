@@ -139,6 +139,16 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
     fun resume(id: String) { val b = jobs[id] ?: return; if (b.run == null && b.state != "done") { b.state = "queued"; b.j.remove("error"); save(b); changed(); next() } }
     fun pause(id: String, why: String? = null) { val b = jobs[id] ?: return; if (b.state == "done") return; b.state = "paused"; stop(b); b.state = "paused"; if (why != null) b.j.put("error", why) else b.j.remove("error"); save(b); changed(); next() }
     fun pauseAll(why: String) { val l = active(); l.forEach { if (it.state == "queued") it.state = "paused" }; l.forEach { pause(it.id, why) } }
+    /** Deletes a downloaded game's folder from this device, then forgets the download. */
+    fun deleteFiles(id: String) {
+        val b = jobs[id] ?: throw Fatal("That download is no longer listed.")
+        if (b.state != "done") { remove(id); return }
+        val f = b.j.optString("final")
+        if (f.isEmpty()) throw Fatal("This game was downloaded by an older version of the app, so it can't find the folder. Delete ${b.j.optString("path")} with the Files app.")
+        try { disk.delete(f) } catch (_: java.io.FileNotFoundException) { /* already gone */ } catch (e: Exception) { throw Fatal("The folder couldn't be deleted: ${e.message}") }
+        remove(id)
+    }
+
     fun remove(id: String) {
         val b = jobs[id] ?: return
         b.run?.cancel(); stop(b)
@@ -332,7 +342,7 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
         } finally { keep() }
         b.state = "finishing"; b.rate = 0.0; changed()
         val final = disk.rename(work, name)
-        b.j.put("path", disk.label(final)); b.j.remove("work"); b.j.remove("have")
+        b.j.put("path", disk.label(final)); b.j.put("final", final); b.j.remove("work"); b.j.remove("have")
         known.delete()
     }
 

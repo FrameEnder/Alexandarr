@@ -40,6 +40,10 @@ class Config(c: Context) {
     var swapScreens: Boolean
         get() = p.getBoolean("swapScreens", false)
         set(v) = p.edit().putBoolean("swapScreens", v).apply()
+    /** Hide the status and navigation bars, so the app fills the screen. A swipe from the edge shows them for a moment. */
+    var fullScreen: Boolean
+        get() = p.getBoolean("fullScreen", true)
+        set(v) = p.edit().putBoolean("fullScreen", v).apply()
 
     private fun secret(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

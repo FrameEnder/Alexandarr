@@ -1,7 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
-import { api, count, img, useGet } from './api';
-import { A, Confirm, Cover, Dialog, Empty, Ext, Field, go, Icon, Loading, Menu, searchTo, useAction, useApp, Wide } from './kit';
-import type { Collection, FullGame, Game, Library, MarkKind, Mine, Page, Shelf, Trailer } from './types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, bytes, count, date, img, native, useGet } from './api';
+import { A, Confirm, Cover, Dialog, Empty, Ext, Field, go, Icon, Loading, Menu, mover, searchTo, useAction, useApp, Wide } from './kit';
+import type { Art, Collection, FullGame, Game, MarkKind, Mine, Shelf, Trailer, Transfer } from './types';
+
+// ---- Games on this device ----
+
+/** The finished download of a game on this device, if the app has one. */
+export function useLocal(gameId: number | undefined): Transfer | undefined {
+  const { transfers } = useApp();
+  return native && gameId ? transfers.find((t) => t.dir === 'down' && t.state === 'done' && t.game_id === gameId) : undefined;
+}
+
+/** Deletes a downloaded game's files from this device. The game stays on the server. */
+export function DeleteLocal({ t, className }: { t: Transfer; className?: string }) {
+  const [ask, set] = useState(false);
+  return <>
+    <button className={className} onClick={() => set(true)}><Icon n="trash" s={18} />Delete from this device</button>
+    {ask && <Confirm title={`Delete ${t.title} from this device?`} yes="Delete files" danger onClose={() => set(false)} onYes={() => mover.transferAction(t.id, 'delete')}>
+      <p>This deletes {bytes(t.size)} of files{t.path ? <> in <b>{t.path}</b></> : ''} from this {native?.platform === 'android' ? 'device' : 'computer'}. The game stays on the server, so you can download it again.</p></Confirm>}
+  </>;
+}
 
 // ---- Trailers ----
 
@@ -72,76 +90,174 @@ export function MarkBar({ g, set }: { g: FullGame; set: (m: Mine) => void }) {
   </div>;
 }
 
-// ---- Library ----
+// ---- Library, laid out like Steam's: a list of your games on the left, the chosen one on the right ----
 
-const SECTIONS: [string, string, keyof Library['counts'] | ''][] = [['favorite', 'Favorites', 'favorite'], ['played', 'Played', 'played'], ['downloaded', 'Downloaded', 'downloaded'], ['collections', 'Collections', ''], ['ignored', 'Not interested', 'ignored'], ['all', 'All games', '']];
-const EMPTY: Record<string, [string, string]> = {
-  favorite: ['No favorites yet', 'Open a game and choose Add to favorites. Favorites count the most toward what you’re recommended.'],
-  played: ['Nothing marked as played', 'Mark the games you’ve played, here or on their page, to keep track and get better picks.'],
-  downloaded: ['Nothing downloaded yet', 'Games you download from this server show up here.'],
-  ignored: ['Nothing hidden', 'Games you mark Not interested stay out of your recommendations and show up here.'],
-};
+interface LibGame { id: number; title: string; platform: string; art: Art; favorite: boolean; played: boolean; ignored: boolean; downloaded_at: number | null; collections: number[]; viewed_at: number | null; size: number }
+interface LibData { games: LibGame[]; collections: { id: number; name: string }[] }
+type Filter = 'mine' | 'all' | 'device' | 'downloaded' | 'favorite' | 'played' | 'hidden';
+const FILTERS: [Filter, string][] = [['mine', 'Your games'], ['all', 'Everything in the archive'], ['device', 'On this device'], ['downloaded', 'Downloaded'], ['favorite', 'Favorites'], ['played', 'Played'], ['hidden', 'Not interested']];
+
+function stored<T>(key: string, start: T): [T, (v: T) => void] {
+  const [v, set] = useState<T>(() => { try { const s = localStorage.getItem(key); return s ? JSON.parse(s) as T : start; } catch { return start; } });
+  return [v, (x: T) => { set(x); try { localStorage.setItem(key, JSON.stringify(x)); } catch { /* private window */ } }];
+}
 
 function CoverWall({ games, onRemove }: { games: Game[]; onRemove?: (g: Game) => void }) {
-  return <div className="covers">{games.map((g) => <span key={g.id} className="cov"><A to={`/game/${g.id}`} title={g.title}><Cover g={g} /></A>{onRemove && <button className="x" tabIndex={-1} aria-label={`Remove ${g.title}`} onClick={() => onRemove(g)}><Icon n="close" s={16} /></button>}</span>)}</div>;
+  return <div className="covers">{games.map((g) => <span key={g.id} className="cov"><A to={`/library/game/${g.id}`} title={g.title}><Cover g={g} /></A>{onRemove && <button className="x" tabIndex={-1} aria-label={`Remove ${g.title}`} onClick={() => onRemove(g)}><Icon n="close" s={16} /></button>}</span>)}</div>;
 }
 
-/** Everything in the archive as a wall of covers. */
-function Everything() {
-  const [p, set] = useState(1);
-  const [all, put] = useState<Game[]>([]);
-  const { data } = useGet<Page>(`/games?sort=title&per_page=100&page=${p}`);
-  useEffect(() => { if (data) put((a) => { const m = new Map(a.map((g) => [g.id, g])); data.games.forEach((g) => m.set(g.id, g)); return [...m.values()]; }); }, [data]);
-  return <><p className="soft">{data ? count(data.total, 'game') : ''}</p><CoverWall games={all} />{data && all.length < data.total && <p className="center"><button onClick={() => set(p + 1)}>Load more</button></p>}</>;
-}
-
-function Section({ name }: { name: string }) {
-  const [p, set] = useState(1);
-  const [all, put] = useState<Game[]>([]);
-  const { data, error } = useGet<Page>(`/library/${name}?page=${p}`);
-  useEffect(() => { if (data) put((a) => p === 1 ? data.games : [...a, ...data.games.filter((g) => !a.some((x) => x.id === g.id))]); }, [data]);
-  if (!data) return <Loading error={error} />;
-  if (!data.total) return <Empty title={EMPTY[name][0]}><p>{EMPTY[name][1]}</p></Empty>;
-  return <><CoverWall games={all} />{all.length < data.total && <p className="center"><button onClick={() => set(p + 1)}>Load more</button></p>}</>;
-}
-
-function Collections({ lib, reload }: { lib: Library; reload: () => void }) {
+/** The game list down the left. */
+function Side({ data, at, local, reload, filter, setFilter }: { data: LibData; at: number | null; local: Map<number, Transfer>; reload: () => void; filter: Filter; setFilter: (f: Filter) => void }) {
+  const [shut, setShut] = stored<string[]>('alx.libshut', []);
+  const [q, setQ] = useState('');
   const [making, make] = useState(false);
-  return <>
-    <p><button onClick={() => make(true)}><Icon n="plus" s={18} />New collection</button></p>
-    {!lib.collections.length ? <Empty title="No collections yet"><p>Group games your own way, like Couch co-op or Finish this year. Make one here, or from any game’s page.</p></Empty>
-      : <div className="colgrid">{lib.collections.map((c) => <A key={c.id} to={`/library/collection/${c.id}`} className="coltile"><span className="stack4">{[0, 1, 2, 3].map((i) => c.games[i] ? <Cover key={i} g={c.games[i]} w={120} /> : <span key={i} className="blank" />)}</span><b>{c.name}</b><small>{count(c.count, 'game')}</small></A>)}</div>}
+  const has = (g: LibGame) => (native ? local.has(g.id) : !!g.downloaded_at);
+  const words = q.trim().toLowerCase();
+  const shown = data.games.filter((g) => (filter === 'hidden' ? g.ignored : !g.ignored)
+    && (filter !== 'device' || local.has(g.id)) && (filter !== 'downloaded' || !!g.downloaded_at) && (filter !== 'favorite' || g.favorite) && (filter !== 'played' || g.played)
+    && (!words || g.title.toLowerCase().includes(words)));
+  const groups: [string, string, LibGame[]][] = [['fav', 'Favorites', shown.filter((g) => g.favorite)],
+    ...data.collections.map((c) => [`c${c.id}`, c.name, shown.filter((g) => g.collections.includes(c.id))] as [string, string, LibGame[]]),
+    ['rest', filter === 'all' ? 'Everything else' : 'Uncategorized', shown.filter((g) => !g.favorite && !g.collections.length)]];
+  const toggle = (k: string) => setShut(shut.includes(k) ? shut.filter((x) => x !== k) : [...shut, k]);
+  return <aside className="lib-side" aria-label="Your games">
+    <A to="/library" className={`lib-home${at === null ? ' on' : ''}`}><Icon n="grid" s={18} />Home</A>
+    <div className="lib-find">
+      <select value={filter} onChange={(e) => setFilter(e.target.value as Filter)} aria-label="Show">{FILTERS.filter(([k]) => k !== 'device' || native).map(([k, n]) => <option key={k} value={k}>{n}</option>)}</select>
+      <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by name" aria-label="Search your games" />
+    </div>
+    <div className="lib-list">
+      {groups.filter(([k, , l]) => l.length || k.startsWith('c')).map(([k, name, l]) => <section key={k}>
+        <button className="lib-group" aria-expanded={!shut.includes(k)} onClick={() => toggle(k)}><Icon n="caret" s={16} />{name}<small>({l.length})</small></button>
+        {!shut.includes(k) && l.map((g) => <A key={g.id} to={`/library/game/${g.id}`} className={`lib-row${g.id === at ? ' on' : ''}${has(g) ? '' : ' dim'}`} title={g.title}>
+          {g.art.cover ? <img src={img(g.art.cover, 64)} alt="" loading="lazy" /> : <span className="blank" />}<span>{g.title}</span>{local.has(g.id) && <i className="here" aria-label="On this device" />}</A>)}
+      </section>)}
+      {!shown.length && <p className="soft lib-none">{words ? 'No games by that name.' : filter === 'mine' ? 'Favorite, download or collect games and they show up here.' : 'Nothing here yet.'}</p>}
+    </div>
+    <button className="lib-new" onClick={() => make(true)}><Icon n="plus" s={18} />New collection</button>
     {making && <NewCollection onClose={() => make(false)} done={(id) => { reload(); go(`/library/collection/${id}`); }} />}
-  </>;
+  </aside>;
 }
 
-export function LibraryPage({ section }: { section: string }) {
-  const { data: lib, error, reload } = useGet<Library>('/library');
-  const tab = SECTIONS.some((s) => s[0] === section) ? section : 'favorite';
-  return <div className="wrap library">
-    <h1>Your library</h1>
-    <div className="tabs main" role="tablist">{SECTIONS.map(([k, n, c]) => <A key={k} role="tab" aria-selected={k === tab} to={`/library/${k}`}>{n}{lib && (c ? <small>{lib.counts[c]}</small> : k === 'collections' ? <small>{lib.collections.length}</small> : null)}</A>)}</div>
-    {tab === 'collections' ? lib ? <Collections lib={lib} reload={reload} /> : <Loading error={error} />
-      : tab === 'all' ? <Everything /> : <Section key={tab} name={tab} />}
+function Shelf({ title, to, games, big }: { title: string; to?: string; games: LibGame[]; big?: boolean }) {
+  if (!games.length) return null;
+  return <section className="lib-shelf">
+    <header><h2>{to ? <A to={to}>{title}</A> : title}</h2><small>({games.length})</small></header>
+    <div className={`lib-track${big ? ' big' : ''}`}>{games.map((g) => <A key={g.id} to={`/library/game/${g.id}`} className="lib-cap" title={g.title}><Cover g={g as unknown as Game} w={big ? 260 : 200} /><span>{g.title}</span></A>)}</div>
+  </section>;
+}
+
+function Home({ data, local }: { data: LibData; local: Map<number, Transfer> }) {
+  const live = data.games.filter((g) => !g.ignored);
+  const when = (g: LibGame) => Math.max(g.downloaded_at ?? 0, g.viewed_at ?? 0, local.get(g.id)?.at ?? 0);
+  const recent = [...live].filter((g) => when(g) > 0).sort((a, b) => when(b) - when(a)).slice(0, 12);
+  if (!live.length) return <Empty title="Your library is empty"><p>Games you favorite, mark as played, download or put in a collection gather here. Find something in the store, or show everything in the archive with the list on the left.</p><p><A to="/" className="btn primary">Go to the store</A></p></Empty>;
+  return <div className="lib-homepage">
+    <Shelf title="Recent games" games={recent} big />
+    <Shelf title="Favorites" games={live.filter((g) => g.favorite)} />
+    {data.collections.map((c) => <Shelf key={c.id} title={c.name} to={`/library/collection/${c.id}`} games={live.filter((g) => g.collections.includes(c.id))} />)}
+    {native && <Shelf title={`On this ${native.platform === 'android' ? 'device' : 'computer'}`} games={live.filter((g) => local.has(g.id))} />}
   </div>;
 }
 
-export function CollectionPage({ id }: { id: string }) {
-  const { data: c, error, set, reload } = useGet<{ id: number; name: string; games: Game[] }>(`/collections/${id}`);
+/** Download, its progress, or what's on this device: the big button under the banner. */
+function PlayBar({ g }: { g: FullGame }) {
+  const { transfers } = useApp();
+  const [web, setWeb] = useState(false);
+  const run = useAction();
+  const v = g.versions[0];
+  const t = transfers.find((x) => x.dir === 'down' && x.game_id === g.id && x.state !== 'error' && (x.state === 'done' || x.version_id === v?.id));
+  const start = () => native ? run.do(() => native!.startDownload({ version_id: v.id, game_id: g.id, title: g.title }), 'Download started') : v.file_count === 1 && v.kind === 'file' ? (location.href = `/api/v1/versions/${v.id}/files/0`) : setWeb(true);
+  const pct = t ? Math.floor((t.done / Math.max(1, t.size)) * 100) : 0;
+  return <>
+    {!v ? <button disabled className="lib-go">No files</button>
+      : t?.state === 'done' ? (native?.platform === 'android' ? <span className="lib-go ready"><Icon n="check" s={22} />On this device</span> : <button className="lib-go ready" onClick={() => run.do(() => mover.transferAction(t.id, 'open'))}><Icon n="check" s={22} />Open folder</button>)
+      : t ? <A to="/transfers" className="btn lib-go busy" style={{ ['--p' as string]: `${pct}%` }}>{t.state === 'paused' ? 'Paused' : `${pct}%`}</A>
+      : <button className="lib-go" data-pad-x disabled={run.busy} onClick={start}><Icon n="down" s={22} />Download</button>}
+    {web && <Dialog title="Download in the browser" onClose={() => setWeb(false)}><div className="stack"><p>The browser gets the whole folder as one ZIP. It can't resume if the connection drops, so for large games the app is faster and safer.</p></div><footer><A to="/apps" className="btn" onClick={() => setWeb(false)}>Get the app</A><a className="btn primary" href={`/api/v1/versions/${v.id}/archive.zip`} onClick={() => setWeb(false)}>Download ZIP</a></footer></Dialog>}
+  </>;
+}
+
+function GameView({ id, reload }: { id: number; reload: () => void }) {
+  const { data: g, error, set } = useGet<FullGame>(`/games/${id}`);
+  const local = useLocal(id);
+  const { data: cols, reload: reCols } = useGet<Collection[]>('/collections');
+  const [making, make] = useState(false);
+  const run = useAction();
+  if (!g) return <Loading error={error} />;
+  const mine = (m: Mine) => { set({ ...g, mine: m }); reload(); };
+  const mark = (k: MarkKind, on: boolean, msg?: string) => run.do(async () => mine(await api(on ? 'PUT' : 'DELETE', `/games/${g.id}/marks/${k}`)), msg);
+  const back = g.art.hero ?? g.screenshots[0] ?? g.art.header;
+  const v = g.versions[0];
+  return <article className="lib-game">
+    <div className="lib-hero">{back ? <img src={img(back, 1600)} alt="" /> : <span className="blank" />}
+      <div className="lib-title">{g.art.logo ? <img src={img(g.art.logo, 640)} alt={g.title} /> : <h1>{g.title}</h1>}</div></div>
+    <div className="lib-bar">
+      <PlayBar g={g} />
+      <dl>{local ? <div><dt>On this {native?.platform === 'android' ? 'device' : 'computer'}</dt><dd>{bytes(local.size)}</dd></div> : v && <div><dt>Size</dt><dd>{bytes(v.size)}</dd></div>}
+        <div><dt>Platform</dt><dd>{g.platform}</dd></div>{g.release_date && <div><dt>Released</dt><dd>{date(g.release_date)}</dd></div>}</dl>
+      <span className="lib-tools">
+        <button className={`ghost${g.mine.favorite ? ' on' : ''}`} aria-pressed={g.mine.favorite} aria-label={g.mine.favorite ? 'Remove from favorites' : 'Add to favorites'} title={g.mine.favorite ? 'Favorite' : 'Add to favorites'} disabled={run.busy} onClick={() => mark('favorite', !g.mine.favorite)}><Icon n="heart" s={22} /></button>
+        <A to={`/game/${g.id}`} className="btn ghost" title="Store page" aria-label="Store page"><Icon n="store" s={22} /></A>
+        <Menu label={<Icon n="more" s={22} />} className="right dots3">
+          <button onClick={() => mark('played', !g.mine.played)}><span className="tick">{g.mine.played && <Icon n="check" s={16} />}</span>Played</button>
+          {(cols ?? []).map((c) => { const on = g.mine.collections.includes(c.id); return <button key={c.id} onClick={() => run.do(async () => { mine(await api(on ? 'DELETE' : 'PUT', `/collections/${c.id}/games/${g.id}`)); await reCols(); })}><span className="tick">{on && <Icon n="check" s={16} />}</span>In {c.name}</button>; })}
+          <button onClick={() => make(true)}><span className="tick"><Icon n="plus" s={16} /></span>New collection</button>
+          <button onClick={() => mark('ignored', !g.mine.ignored)}><span className="tick">{g.mine.ignored && <Icon n="check" s={16} />}</span>Not interested</button>
+        </Menu>
+      </span>
+    </div>
+    {local && <p className="onhere"><Icon n="check" s={16} />{local.path ? `In ${local.path}` : 'Downloaded to this device'}. <DeleteLocal t={local} className="link" /></p>}
+    <div className="lib-cols">
+      <div>
+        {g.short_description && <section><h2 className="sec">About</h2><p>{g.short_description}</p><p><A to={`/game/${g.id}`}>Store page, trailers and full description</A></p></section>}
+        {g.screenshots.length > 0 && <section><h2 className="sec">Screenshots</h2><div className="lib-shots">{g.screenshots.slice(0, 6).map((s) => <A key={s} to={`/game/${g.id}`}><img src={img(s, 400)} alt="" loading="lazy" /></A>)}</div></section>}
+      </div>
+      <aside>
+        {g.mine.collections.length > 0 && <div className="panel"><h4>Your collections</h4>{(cols ?? []).filter((c) => g.mine.collections.includes(c.id)).map((c) => <A key={c.id} to={`/library/collection/${c.id}`}>{c.name}</A>)}</div>}
+        <div className="panel"><dl>{[['Developer', g.developer], ['Publisher', g.publisher], ['Downloads', g.downloads.toLocaleString()]].filter((x) => x[1]).map(([k, x]) => <div key={k}><dt>{k}</dt><dd>{x}</dd></div>)}</dl>{g.tags.length > 0 && <span className="tags">{g.tags.slice(0, 8).map((t) => <A key={t} to={searchTo({ tags: t })}>{t}</A>)}</span>}</div>
+      </aside>
+    </div>
+    {making && <NewCollection game={g.id} onClose={() => make(false)} done={async () => { await reCols(); mine((await api<FullGame>('GET', `/games/${g.id}?peek=true`)).mine); }} />}
+  </article>;
+}
+
+function CollectionView({ id, reload }: { id: number; reload: () => void }) {
+  const { data: c, error, set, reload: again } = useGet<{ id: number; name: string; games: Game[] }>(`/collections/${id}`);
   const [dlg, open] = useState<'' | 'rename' | 'delete'>('');
   const [name, setName] = useState('');
   const run = useAction();
   if (!c) return <Loading error={error} />;
-  return <div className="wrap library">
-    <nav className="crumbs"><A to="/library/collections">Collections</A><span>{c.name}</span></nav>
+  return <div className="lib-coll">
     <header className="game-head"><h1>{c.name}</h1><div><button onClick={() => { setName(c.name); open('rename'); }}><Icon n="edit" s={18} />Rename</button><button onClick={() => open('delete')}>Delete</button></div></header>
-    <p className="soft">{count(c.games.length, 'game')}. Add games from their pages.</p>
-    {c.games.length ? <CoverWall games={c.games} onRemove={(g) => run.do(async () => { await api('DELETE', `/collections/${c.id}/games/${g.id}`); await reload(); }, `Took ${g.title} out`)} /> : <Empty title="This collection is empty"><p>Open a game and choose Add to a collection.</p></Empty>}
-    {dlg === 'rename' && <Dialog title="Rename collection" onClose={() => open('')}><form id="ren" className="stack" onSubmit={(e) => { e.preventDefault(); void run.do(async () => { set({ ...c, ...(await api('PATCH', `/collections/${c.id}`, { name })) }); open(''); }); }}><Field label="Name"><input autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></Field></form>
+    <p className="soft">{count(c.games.length, 'game')}. Add games from the list’s menu on a game, or from its store page.</p>
+    {c.games.length ? <CoverWall games={c.games} onRemove={(g) => run.do(async () => { await api('DELETE', `/collections/${c.id}/games/${g.id}`); await again(); reload(); }, `Took ${g.title} out`)} /> : <Empty title="This collection is empty"><p>Open a game and add it from the menu next to the heart.</p></Empty>}
+    {dlg === 'rename' && <Dialog title="Rename collection" onClose={() => open('')}><form id="ren" className="stack" onSubmit={(e) => { e.preventDefault(); void run.do(async () => { set({ ...c, ...(await api('PATCH', `/collections/${c.id}`, { name })) }); open(''); reload(); }); }}><Field label="Name"><input autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></Field></form>
       <footer><button onClick={() => open('')}>Cancel</button><button className="primary" form="ren" disabled={!name.trim() || run.busy}>Save</button></footer></Dialog>}
-    {dlg === 'delete' && <Confirm title={`Delete ${c.name}?`} yes="Delete collection" danger onClose={() => open('')} onYes={async () => { await api('DELETE', `/collections/${c.id}`); go('/library/collections', true); }}><p>The games stay in the archive and in the rest of your library.</p></Confirm>}
+    {dlg === 'delete' && <Confirm title={`Delete ${c.name}?`} yes="Delete collection" danger onClose={() => open('')} onYes={async () => { await api('DELETE', `/collections/${c.id}`); reload(); go('/library', true); }}><p>The games stay in the archive and in the rest of your library.</p></Confirm>}
   </div>;
 }
+
+/** /library, /library/game/:id and /library/collection/:id. */
+export function LibraryPage({ seg }: { seg: string[] }) {
+  const { transfers } = useApp();
+  const [filter, setFilter] = stored<Filter>('alx.libfilter', 'mine');
+  const { data, error, reload } = useGet<LibData>(`/library/games${filter === 'all' ? '?all=true' : ''}`);
+  const local = useMemo(() => new Map(native ? transfers.filter((t) => t.dir === 'down' && t.state === 'done' && t.game_id).map((t) => [t.game_id!, t]) : []), [transfers]);
+  const game = seg[0] === 'game' ? Number(seg[1]) : null;
+  const coll = seg[0] === 'collection' ? Number(seg[1]) : null;
+  const main = useRef<HTMLDivElement>(null);
+  useEffect(() => { main.current?.scrollTo(0, 0); }, [game, coll]);
+  if (!data) return <Loading error={error} />;
+  return <div className={`lib${game || coll ? ' lib-picked' : ''}`}>
+    <Side data={data} at={game} local={local} reload={reload} filter={filter} setFilter={setFilter} />
+    <div className="lib-main" ref={main}>
+      {(game || coll) && <A to="/library" className="lib-back"><Icon n="left" s={18} />Library</A>}
+      {game ? <GameView key={game} id={game} reload={reload} /> : coll ? <CollectionView key={coll} id={coll} reload={reload} /> : <Home data={data} local={local} />}
+    </div>
+  </div>;
+}
+
 
 // ---- Shelves ----
 

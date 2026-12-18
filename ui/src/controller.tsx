@@ -29,7 +29,7 @@ export function ControllerSettings() {
     <p className="soft">D-pad or left stick moves, A selects, B goes back, Y searches, LB and RB switch sections, the right stick scrolls.</p>
     {s?.secondScreen && <><label className="check"><input type="checkbox" checked={!!s.dual} onChange={(e) => save({ dual: e.target.checked })} />Use both screens: game art above, the store below</label>
       <label className="check"><input type="checkbox" disabled={!s.dual} checked={!!s.swapScreens} onChange={(e) => save({ swapScreens: e.target.checked })} />Swap the screens</label></>}
-    {native && native.platform !== 'android' && s && <label className="check"><input type="checkbox" checked={!!s.fullScreen} onChange={(e) => save({ fullScreen: e.target.checked })} />Full screen (F11)</label>}
+    {native && s && <label className="check"><input type="checkbox" checked={!!s.fullScreen} onChange={(e) => save({ fullScreen: e.target.checked })} />{native.platform === 'android' ? 'Full screen: hide the status and navigation bars' : 'Full screen (F11)'}</label>}
   </div></>;
 }
 
@@ -38,7 +38,7 @@ export type Screen = 'single' | 'top' | 'bottom';
 const asked = new URLSearchParams(location.search).get('screen');
 /** In a browser, ?screen=top and ?screen=bottom in two windows act as the two screens. */
 export const screen: Screen = native?.screen ?? (asked === 'top' || asked === 'bottom' ? asked : 'single');
-type Msg = { t: 'select' | 'open'; id: number | null } | { t: 'scroll'; dy: number } | { t: 'hello' } | { t: 'reload' };
+type Msg = { t: 'select' | 'open'; id: number | null; g?: Game | null } | { t: 'scroll'; dy: number } | { t: 'hello' } | { t: 'reload' };
 const chan = !native?.dualSend && screen !== 'single' ? new BroadcastChannel('alexandarr-dual') : null;
 export function send(m: Msg) { if (native?.dualSend) native.dualSend(JSON.stringify(m)); else chan?.postMessage(m); }
 export function listen(f: (m: Msg) => void): () => void {
@@ -55,12 +55,13 @@ const pct = (t: Transfer) => Math.floor((t.done / Math.max(1, t.size)) * 100);
 export function DualTop() {
   const { server } = useApp();
   const [id, setId] = useState<number | null>(null);
+  const [pre, setPre] = useState<Game | null>(null);
   const [open, setOpen] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const off = listen((m) => {
-      if (m.t === 'select') setId(m.id);
-      else if (m.t === 'open') { setOpen(m.id !== null); if (m.id !== null) setId(m.id); }
+      if (m.t === 'select') { setId(m.id); setPre(m.g ?? null); }
+      else if (m.t === 'open') { setOpen(m.id !== null); if (m.id !== null) { setId(m.id); if (m.g) setPre(m.g); } }
       else if (m.t === 'scroll') body.current?.scrollBy(0, m.dy);
     });
     send({ t: 'hello' });
@@ -68,12 +69,14 @@ export function DualTop() {
   }, []);
   useEffect(() => { body.current?.scrollTo(0, 0); }, [id, open]);
   if (id === null) return <div className="duo duo-idle"><img src="./icon.svg" width={96} height={96} alt="" /><h1>{server.name}</h1><p>Choose a game on the lower screen.</p></div>;
-  return <Showcase key={id} id={id} open={open} body={body} />;
+  return <Showcase key={id} id={id} pre={pre?.id === id ? pre : null} open={open} body={body} />;
 }
 
-function Showcase({ id, open, body }: { id: number; open: boolean; body: React.RefObject<HTMLDivElement | null> }) {
+function Showcase({ id, pre, open, body }: { id: number; pre: Game | null; open: boolean; body: React.RefObject<HTMLDivElement | null> }) {
   // Peek: moving over games on the lower screen isn't the same as looking at them.
-  const { data: g } = useGet<FullGame>(`/games/${id}?peek=true`);
+  const { data: full } = useGet<FullGame>(`/games/${id}?peek=true`);
+  // The lower screen sends what it already knows, so the art changes at once and the rest follows.
+  const g: (Game & Partial<FullGame>) | undefined = full ?? pre ?? undefined;
   const { transfers } = useApp();
   const [n, step] = useState(0);
   const [rest, settle] = useState(false);
@@ -84,9 +87,9 @@ function Showcase({ id, open, body }: { id: number; open: boolean; body: React.R
   const back = g.art.hero ?? shots[0] ?? g.art.cover;
   const t = down(transfers, (x) => x.game_id === g.id && x.state !== 'done');
   // A selected game plays its trailer silently after a moment, like a store.
-  const trailer = g.trailers.find((x) => x.source === 'steam');
+  const trailer = g.trailers?.find((x) => x.source === 'steam');
   const meta = [g.platform, date(g.release_date), g.developer, g.size ? bytes(g.size) : ''].filter(Boolean);
-  return <div className="duo">
+  return <div className="duo" data-id={g.id}>
     {back && <img className="duo-back" src={img(back, 960)} alt="" />}
     <div className="duo-in">
       <header>{g.art.logo ? <img className="duo-logo" src={img(g.art.logo, 640)} alt={g.title} /> : <h1>{g.title}</h1>}
@@ -102,15 +105,22 @@ function Showcase({ id, open, body }: { id: number; open: boolean; body: React.R
 const TABS = [['featured', 'Featured'], ['foryou', 'For you'], ['new', 'New'], ['favorites', 'Favorites'], ['top', 'Top rated'], ['search', 'Search'], ['downloads', 'Downloads']] as const;
 type Tab = (typeof TABS)[number][0];
 
+const SIZES = [2, 3, 4, 5, 6];
+
 export function DualBottom() {
   const [tab, setTab] = useState<Tab>('featured');
   const [open, setOpen] = useState<number | null>(null);
+  const [cur, setCur] = useState<number | null>(null);
+  const [cols, setCols] = useState(() => { try { return Number(localStorage.getItem('alx.dscols')) || 4; } catch { return 4; } });
+  const [menu, setMenu] = useState(false);
   const sel = useRef<number | null>(null);
+  const known = useRef(new Map<number, Game>());
   const openRef = useRef<number | null>(null);
-  const pick = (id: number | null) => { if (sel.current !== id) { sel.current = id; send({ t: 'select', id }); } };
+  const pick = (id: number | null) => { if (sel.current !== id) { sel.current = id; setCur(id); send({ t: 'select', id, g: id === null ? null : known.current.get(id) ?? null }); } };
+  const zoom = (d: number) => setCols((c) => { const n = SIZES[Math.max(0, Math.min(SIZES.length - 1, SIZES.indexOf(c) + d))] ?? 4; try { localStorage.setItem('alx.dscols', String(n)); } catch { /* private */ } setTimeout(() => (document.activeElement as HTMLElement | null)?.scrollIntoView({ block: 'nearest' }), 50); return n; });
   const show = (id: number | null) => {
     const was = openRef.current;
-    openRef.current = id; setOpen(id); send({ t: 'open', id });
+    openRef.current = id; setOpen(id); send({ t: 'open', id, g: id === null ? null : known.current.get(id) ?? null });
     if (id === null && was !== null) setTimeout(() => focus(document.querySelector<HTMLElement>(`.ds [data-id="${was}"]`)), 30);
   };
   const go = (d: number) => { show(null); setTab((t) => TABS[(TABS.findIndex((x) => x[0] === t) + d + TABS.length) % TABS.length][0]); };
@@ -121,40 +131,52 @@ export function DualBottom() {
     if (b === 'y') { show(null); setTab('search'); setTimeout(() => focus(document.querySelector<HTMLElement>('.ds input'), true), 30); return true; }
     if (b === 'b' && openRef.current !== null && !document.querySelector('dialog[open]') && !(document.activeElement as HTMLElement)?.matches?.('input')) { show(null); return true; }
     if (b === 'select') { show(null); setTab('downloads'); return true; }
-    if (b === 'start') return true;
+    // Triggers make the covers bigger or smaller. Start opens the settings.
+    if (b === 'rt' || b === 'lt') { if (!document.querySelector('dialog[open]')) zoom(b === 'rt' ? -1 : 1); return true; }
+    if (b === 'start') { setMenu((m) => !m); return true; }
     return false;
   }), []);
   useEffect(() => onStick((dy) => { send({ t: 'scroll', dy }); return true; }), []);
   const tile = (id: number) => { if (sel.current === id) show(id); else pick(id); };
-  return <div className="ds">
+  const seen = (l: Game[]) => { for (const g of l) known.current.set(g.id, g); };
+  const grid = { pick, tile, cur, seen };
+  return <div className="ds" style={{ ['--cols' as string]: cols }}>
     <header className="ds-tabs" role="tablist"><K>LB</K>{TABS.map(([k, n]) => <button key={k} role="tab" tabIndex={-1} aria-selected={k === tab} onClick={() => { show(null); setTab(k); }}>{n}</button>)}<K>RB</K></header>
-    <div className="ds-main">{open !== null ? <DsGame id={open} back={() => show(null)} /> : tab === 'downloads' ? <DsDownloads /> : tab === 'search' ? <DsSearch pick={pick} tile={tile} /> : <DsList key={tab} tab={tab} pick={pick} tile={tile} />}</div>
-    <footer className="ds-hints"><Hint k={['A']}>{open !== null ? 'Select' : 'Open'}</Hint><Hint k={['B']}>Back</Hint>{open !== null && <Hint k={['X']}>Download</Hint>}<Hint k={['Y']}>Search</Hint><Hint k={['R']}>Scroll above</Hint></footer>
+    <div className="ds-main">{open !== null ? <DsGame id={open} back={() => show(null)} /> : tab === 'downloads' ? <DsDownloads /> : tab === 'search' ? <DsSearch {...grid} /> : <DsList key={tab} tab={tab} {...grid} />}</div>
+    <footer className="ds-hints"><Hint k={['A']}>{open !== null ? 'Select' : 'Open'}</Hint><Hint k={['B']}>Back</Hint>{open !== null ? <Hint k={['X']}>Download</Hint> : <Hint k={['LT', 'RT']}>Zoom</Hint>}<Hint k={['Y']}>Search</Hint><Hint k={['Start']}>Settings</Hint></footer>
+    {menu && <DsSettings cols={cols} zoom={zoom} onClose={() => setMenu(false)} />}
   </div>;
 }
 
-function Grid({ games, pick, tile, empty }: { games: Game[]; pick: (id: number) => void; tile: (id: number) => void; empty: string }) {
+type GridProps = { pick: (id: number) => void; tile: (id: number) => void; cur: number | null; seen: (l: Game[]) => void };
+
+function Grid({ games, pick, tile, cur, seen, empty }: GridProps & { games: Game[]; empty: string }) {
   const r = useRef<HTMLDivElement>(null);
+  // A tap first chooses a game and a second tap opens it. Focus arrives before the click, so remember
+  // whether it was already chosen when the finger went down.
+  const was = useRef<boolean | null>(null);
+  seen(games);
   useEffect(() => { const a = document.activeElement; if (!a || a === document.body || !document.contains(a)) focusFirst(r.current ?? undefined); }, [games]);
   if (!games.length) return <p className="ds-empty">{empty}</p>;
-  return <div className="ds-grid" ref={r}>{games.map((g) => <button key={g.id} className="ds-tile" data-id={g.id} onFocus={() => pick(g.id)} onClick={() => tile(g.id)}><Cover g={g} w={160} /><span>{g.title}</span></button>)}</div>;
+  // The chosen tile is marked by state as well as focus, so it shows after a tap too.
+  return <div className="ds-grid" ref={r}>{games.map((g) => <button key={g.id} className={`ds-tile${g.id === cur ? ' on' : ''}`} data-id={g.id} onPointerDown={() => { was.current = cur === g.id; }} onFocus={() => pick(g.id)} onClick={() => { if (was.current === false) pick(g.id); else tile(g.id); was.current = null; }}><Cover g={g} w={240} /><span>{g.title}</span></button>)}</div>;
 }
 
-function DsList({ tab, pick, tile }: { tab: Tab; pick: (id: number) => void; tile: (id: number) => void }) {
+function DsList({ tab, ...grid }: GridProps & { tab: Tab }) {
   const { data: h } = useGet<Home>(tab === 'featured' ? '/home' : null);
   const { data: p } = useGet<Page | { games: Game[] }>(tab === 'new' ? '/games?sort=added&per_page=60' : tab === 'top' ? '/games?sort=rating&per_page=60' : tab === 'foryou' ? '/recommendations?limit=36' : tab === 'favorites' ? '/library/favorite?per_page=60' : null);
   const games = tab === 'featured' ? (h ? [...new Map([...h.featured, ...h.recent, ...h.popular].map((g) => [g.id, g])).values()] : null) : p?.games;
   if (!games) return <div className="loading" />;
-  return <Grid games={games} pick={pick} tile={tile} empty={tab === 'favorites' ? 'No favorites yet. Open a game on a computer or phone and add it to your favorites.' : 'The archive is empty. Upload games from the app on a computer or phone.'} />;
+  return <Grid games={games} {...grid} empty={tab === 'favorites' ? 'No favorites yet. Open a game on a computer or phone and add it to your favorites.' : 'The archive is empty. Upload games from the app on a computer or phone.'} />;
 }
 
-function DsSearch({ pick, tile }: { pick: (id: number) => void; tile: (id: number) => void }) {
+function DsSearch(grid: GridProps) {
   const [q, set] = useState('');
   const [ask, setAsk] = useState('');
   useEffect(() => { const t = setTimeout(() => setAsk(q.trim()), 300); return () => clearTimeout(t); }, [q]);
   const { data } = useGet<Page>(ask ? `/games?q=${encodeURIComponent(ask)}&per_page=60` : null);
   return <div className="ds-search"><input type="search" value={q} placeholder="Search the archive" aria-label="Search the archive" onChange={(e) => set(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); setAsk(q.trim()); setTimeout(() => focusFirst(document.querySelector('.ds-grid') ?? undefined), 400); } }} />
-    {ask ? data ? <Grid games={data.games} pick={pick} tile={tile} empty="No games match." /> : <div className="loading" /> : null}</div>;
+    {ask ? data ? <Grid games={data.games} {...grid} empty="No games match." /> : <div className="loading" /> : null}</div>;
 }
 
 function DsGame({ id, back }: { id: number; back: () => void }) {
@@ -176,6 +198,33 @@ function DsGame({ id, back }: { id: number; back: () => void }) {
       : <button className="primary" data-pad-x disabled={run.busy} onClick={get}>Download</button>}
       <button onClick={back}>Back</button></div>
   </div></div>;
+}
+
+/** Start on the lower screen: settings that matter on a handheld. B or Start closes it. */
+function DsSettings({ cols, zoom, onClose }: { cols: number; zoom: (d: number) => void; onClose: () => void }) {
+  const [s, set] = useState<ClientSettings | null>(null);
+  const mode = usePadMode();
+  const run = useAction();
+  const r = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (native) void native.settings().then(set); }, []);
+  useEffect(() => { const d = r.current; if (!d) return; d.showModal(); setTimeout(() => focusFirst(d), 30); const c = (e: Event) => { e.preventDefault(); onClose(); }; d.addEventListener('cancel', c); return () => d.removeEventListener('cancel', c); }, []);
+  useEffect(() => onPad((b) => { if (b === 'start') { onClose(); return true; } return false; }), []);
+  const save = (p: Partial<ClientSettings>) => run.do(async () => set(await native!.setSettings(p)));
+  const row = (label: string, on: boolean, act: () => void, note?: string) => <button className={`ds-set${on ? ' on' : ''}`} role="switch" aria-checked={on} onClick={act}><span><b>{label}</b>{note && <small>{note}</small>}</span><i /></button>;
+  return <dialog ref={r} className="ds-menu" aria-label="Settings">
+    <h2>Settings</h2>
+    <div className="ds-sets">
+      <div className="ds-size"><span><b>Cover size</b><small>LT and RT change it too</small></span><button onClick={() => zoom(1)} aria-label="Smaller">−</button><output>{SIZES.length - SIZES.indexOf(cols)} of {SIZES.length}</output><button onClick={() => zoom(-1)} aria-label="Bigger">+</button></div>
+      {s && <>
+        {row('Use both screens', !!s.dual, () => save({ dual: !s.dual }), 'Off goes back to the full app on one screen')}
+        {row('Swap the screens', !!s.swapScreens, () => save({ swapScreens: !s.swapScreens }))}
+        {row('Full screen', !!s.fullScreen, () => save({ fullScreen: !s.fullScreen }), 'Hide the status and navigation bars')}
+        <button className="ds-set" onClick={() => run.do(async () => set(await native!.pickDownloadDir()))}><span><b>Download folder</b><small>{s.downloadDir || 'Not chosen yet'}</small></span></button>
+      </>}
+      {row('Controller always on', mode !== 'auto' && mode !== 'off', () => setMode(mode === 'on' ? 'auto' : 'on'))}
+    </div>
+    <footer><button className="primary" onClick={onClose}>Done</button></footer>
+  </dialog>;
 }
 
 function DsDownloads() {

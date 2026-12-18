@@ -62,6 +62,33 @@ pub async fn summary(State(app): State<App>, u: User) -> Res<Json<Value>> {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
+pub struct ListQ { all: bool }
+
+/// Every game in your library, small enough for a side list: anything you favorited, played, hid,
+/// downloaded or collected. With all=true, every game in the archive, with the same fields.
+pub async fn games(State(app): State<App>, u: User, Query(q): Query<ListQ>) -> Res<Json<Value>> {
+    let db = app.db.get();
+    let mine = "(m.fav OR m.played OR m.ignored OR d.at IS NOT NULL OR c.ids IS NOT NULL)";
+    let sql = format!("SELECT g.id,g.title,g.platform,g.cover,g.header,g.hero,g.logo,COALESCE(m.fav,0),COALESCE(m.played,0),COALESCE(m.ignored,0),d.at,c.ids,v.at,
+        (SELECT COALESCE(SUM(size),0) FROM versions WHERE game_id=g.id)
+        FROM games g
+        LEFT JOIN (SELECT game_id,MAX(kind='favorite') fav,MAX(kind='played') played,MAX(kind='ignored') ignored FROM marks WHERE user_id=?1 GROUP BY game_id) m ON m.game_id=g.id
+        LEFT JOIN (SELECT game_id,MAX(at) at FROM downloads WHERE user_id=?1 GROUP BY game_id) d ON d.game_id=g.id
+        LEFT JOIN (SELECT cg.game_id,group_concat(c.id) ids FROM collection_games cg JOIN collections c ON c.id=cg.collection_id AND c.user_id=?1 GROUP BY cg.game_id) c ON c.game_id=g.id
+        LEFT JOIN views v ON v.user_id=?1 AND v.game_id=g.id
+        WHERE g.status='active' {} ORDER BY g.sort_title", if q.all { String::new() } else { format!("AND {mine}") });
+    let art = |h: Option<String>| crate::games::art_url(h);
+    let list = db.prepare(&sql)?.query_map([u.id], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "platform": r.get::<_, String>(2)?,
+        "art": {"cover": art(r.get(3)?), "header": art(r.get(4)?), "hero": art(r.get(5)?), "logo": art(r.get(6)?)},
+        "favorite": r.get::<_, i64>(7)? == 1, "played": r.get::<_, i64>(8)? == 1, "ignored": r.get::<_, i64>(9)? == 1, "downloaded_at": r.get::<_, Option<i64>>(10)?,
+        "collections": r.get::<_, Option<String>>(11)?.unwrap_or_default().split(',').filter_map(|x| x.parse::<i64>().ok()).collect::<Vec<_>>(),
+        "viewed_at": r.get::<_, Option<i64>>(12)?, "size": r.get::<_, i64>(13)?})))?.collect::<Result<Vec<_>, _>>()?;
+    let cols = db.prepare_cached("SELECT id,name FROM collections WHERE user_id=? ORDER BY name COLLATE NOCASE")?.query_map([u.id], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?})))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(json!({"games": list, "collections": cols})))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
 pub struct PageQ { page: Option<u32>, per_page: Option<u32> }
 
 pub async fn section(State(app): State<App>, u: User, Path(name): Path<String>, Query(q): Query<PageQ>) -> Res<Json<Value>> {

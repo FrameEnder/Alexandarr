@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, api, bytes, count, date, img, native, useGet } from './api';
 import { A, Confirm, Dialog, Empty, Ext, Field, go, Icon, Loading, Md, Menu, mover, searchTo, useAction, useApp, useRoute, Wide } from './kit';
-import { MarkBar, Player, SaveShelf, TrailerThumb } from './library';
+import { DeleteLocal, MarkBar, Player, SaveShelf, TrailerThumb } from './library';
 import type { Count, FullGame, Game, Home, Page, Trailer, Version } from './types';
 
 const Tags = ({ list, n = 5 }: { list: string[]; n?: number }) => <span className="tags">{list.slice(0, n).map((t) => <A key={t} to={searchTo({ tags: t })}>{t}</A>)}</span>;
@@ -230,6 +230,7 @@ function Get({ g }: { g: FullGame }) {
   const start = () => native ? run.do(() => native!.startDownload({ version_id: v.id, game_id: g.id, title: g.title })) : v.file_count === 1 && v.kind === 'file' ? (location.href = `/api/v1/versions/${v.id}/files/0`) : setWeb(true);
   return <section className="get">
     <div><h2>Download {g.title}</h2>
+      {t?.state === 'done' && native && <p className="onhere"><Icon n="check" s={16} />On this {native.platform === 'android' ? 'device' : 'computer'}{t.path && `, in ${t.path}`}. <DeleteLocal t={t} className="link" /></p>}
       {g.versions.length > 1 ? <label>Version <select value={v.id} onChange={(e) => set(+e.target.value)}>{g.versions.map((x) => <option key={x.id} value={x.id}>{x.label} ({bytes(x.size)})</option>)}</select></label> : <p>{v.label}</p>}
       <p className="soft">{v.kind === 'folder' ? `Folder with ${count(v.file_count, 'file')}` : v.name}. Uploaded {ago(v.created_at).toLowerCase()}{v.uploader && ` by ${v.uploader}`}.</p></div>
     <div className="buy"><span>{bytes(v.size)}</span>

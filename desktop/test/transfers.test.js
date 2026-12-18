@@ -59,6 +59,12 @@ test('a folder goes up and comes back the same', async () => {
   assert.deepEqual(tree(down.path), tree(source));
   assert.equal(path.basename(down.path), 'Test Quest');
   assert.equal(fs.readdirSync(path.join(dir, 'out')).filter((f) => f.endsWith('.alxpart')).length, 0);
+  // Deleting it from this computer removes the folder and the download, and nothing else.
+  fs.writeFileSync(path.join(dir, 'out', 'keep.txt'), 'mine');
+  await e.act(down.id, 'delete');
+  assert.equal(fs.existsSync(down.path), false);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'out')), ['keep.txt']);
+  assert.equal(e.list().some((x) => x.id === down.id), false);
 });
 
 test('an upload survives the server being killed, and the app restarting', async () => {

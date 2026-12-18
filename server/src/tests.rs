@@ -294,6 +294,14 @@ async fn library_shelves_trailers_and_recommendations() {
     let (_, f) = t.j("GET", "/library/favorite", &sam, Value::Null).await;
     assert_eq!(f["games"][0]["id"], crypt);
     assert_eq!(t.j("GET", "/library/wishlist", &sam, Value::Null).await.0, 404);
+    let (_, side) = t.j("GET", "/library/games", &sam, Value::Null).await;
+    let names: Vec<&str> = side["games"].as_array().unwrap().iter().map(|g| g["title"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["Crypt Crawler", "Deep Delve", "Rune Runner", "Turbo Lap"], "{side}");
+    assert_eq!(side["games"][0]["favorite"], true);
+    assert_eq!(side["games"][1]["collections"], json!([cid]));
+    assert_eq!(side["collections"][0]["name"], "Crawlers");
+    let (_, all) = t.j("GET", "/library/games?all=true", &sam, Value::Null).await;
+    assert_eq!(all["games"].as_array().unwrap().len(), 6);
     assert_eq!(t.j("DELETE", &format!("/collections/{cid}"), &sam, Value::Null).await.0, 200);
 
     // Shelves: moderators curate, everyone sees them on the front page.

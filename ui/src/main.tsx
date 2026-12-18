@@ -10,7 +10,7 @@ import { A, AppCtx, Empty, Ext, Field, go, Icon, Menu, mover, useRoute } from '.
 import { DualBottom, DualTop, listen, PadBar, screen, send } from './controller';
 import './pad';
 import { AppsPage, TransfersPage, UploadPage } from './move';
-import { CollectionPage, DiscoverPage, LibraryPage, ShelfView, ShelvesPage } from './library';
+import { DiscoverPage, LibraryPage, ShelfView, ShelvesPage } from './library';
 import { GamePage, HomePage, SearchPage, StoreBar } from './store';
 import type { Me, Probe, Saved, ServerInfo, Transfer, UpdateInfo } from './types';
 
@@ -80,9 +80,7 @@ function Shell({ me, server, signOut }: { me: Me; server: ServerInfo; signOut: (
   let page = <Empty title="There's no page here"><p><A to="/">Go to the store</A></p></Empty>;
   if (!seg.length) page = <HomePage />;
   else if (seg[0] === 'search') page = <SearchPage />;
-  else if (seg[0] === 'shelf') page = <LibraryPage section="all" />;
-  else if (seg[0] === 'library' && seg[1] === 'collection' && seg[2]) page = <CollectionPage key={seg[2]} id={seg[2]} />;
-  else if (seg[0] === 'library') page = <LibraryPage section={seg[1] ?? 'favorite'} />;
+  else if (seg[0] === 'library' || seg[0] === 'shelf') page = <LibraryPage seg={seg[0] === 'library' ? seg.slice(1) : []} />;
   else if (seg[0] === 'shelves' && seg[1]) page = <ShelfView key={seg[1]} id={seg[1]} />;
   else if (seg[0] === 'shelves') page = <ShelvesPage />;
   else if (seg[0] === 'discover') page = <DiscoverPage />;
@@ -102,7 +100,7 @@ function Shell({ me, server, signOut }: { me: Me; server: ServerInfo; signOut: (
       {live.length > 0 && <div className="headprog" style={{ width: `${part * 100}%` }} />}</header>
     {update && <p className="note top-note"><span>Version {update.latest} of the app is ready.</span> <A to="/account">Update</A> <button className="link" onClick={() => setUpdate(null)}>Later</button></p>}
     {store && <StoreBar />}
-    <main className={store ? 'store' : ''}>{page}</main>
+    <main className={store ? 'store' : seg[0] === 'library' || seg[0] === 'shelf' ? 'library-main' : ''}>{page}</main>
     <footer className="end wrap"><span>{server.name}, running Alexandarr {server.version}</span><span><A to="/api">API</A> <Ext href={server.client_repo}>Source and releases</Ext></span></footer>
     <div className="toasts" role="status">{toasts.map((t) => <p key={t.id} className={t.bad ? 'bad' : ''}>{t.m}</p>)}</div>
     <PadBar />

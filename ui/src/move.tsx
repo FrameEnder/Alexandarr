@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, bytes, count, left, native, useGet } from './api';
 import { A, Confirm, Empty, Ext, Field, go, Icon, mover, useAction, useApp, useRoute } from './kit';
 import { bundle, group, isJunk, platformOf, type Loose } from './group';
+import { DeleteLocal } from './library';
 import type { FullGame, Picked, PickKind, Transfer } from './types';
 
 const asLoose = (p: Picked): Loose => ({ token: p.token, name: p.name, size: p.size, dir: p.dir ?? '' });
@@ -87,6 +88,7 @@ function One({ t }: { t: Transfer }) {
       {busy && t.state !== 'finishing' && <button className="ghost" onClick={() => act('pause')} aria-label="Pause"><Icon n="pause" /></button>}
       {(t.state === 'paused' || t.state === 'error') && <button onClick={() => act('resume')}>Resume</button>}
       {t.state === 'done' && t.dir === 'down' && native && native.platform !== 'android' && <button onClick={() => act('open')}>Open folder</button>}
+      {t.state === 'done' && t.dir === 'down' && native && <DeleteLocal t={t} className="ghost" />}
       {t.state === 'done' ? <button className="ghost" onClick={() => act('remove')} aria-label="Remove from this list"><Icon n="close" /></button> : t.state !== 'finishing' && <button className="ghost" onClick={() => act('cancel')} aria-label="Cancel"><Icon n="close" /></button>}
     </div></li>;
 }

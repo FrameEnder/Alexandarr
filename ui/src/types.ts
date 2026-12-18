@@ -47,7 +47,8 @@ export interface Mover {
   startUploads(list: UploadOptions[]): Promise<void>;
   transfers(): Promise<Transfer[]>;
   onTransfers(cb: (t: Transfer[]) => void): () => void;
-  transferAction(id: string | string[], action: 'pause' | 'resume' | 'cancel' | 'remove' | 'open'): Promise<void>;
+  /** delete: a finished download's files are deleted from this device (apps only). */
+  transferAction(id: string | string[], action: 'pause' | 'resume' | 'cancel' | 'remove' | 'open' | 'delete'): Promise<void>;
 }
 
 /** The extra things an installed app can do. Absent on the web page. */
