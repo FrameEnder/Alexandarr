@@ -83,6 +83,16 @@ Moderators and admins curate **shelves**: rows on everyone's front page. A shelf
 
 Trailers are found with the rest of a game's details: from Steam for PC games, and from IGDB (as YouTube videos) when an admin has added an IGDB key. Listings that were already matched get their trailers looked up in the background after the update. Steam trailers play right in the listing, streamed through the server, so the apps never contact Steam themselves. YouTube trailers open on YouTube. Editors can add a YouTube trailer, remove trailers or change their order under **Edit listing, Trailers**.
 
+## Verified dumps and RetroAchievements
+
+Cartridge and disc games are checked against the **No-Intro** and **Redump** lists, which name every known good dump by its checksums. The server reads each game's files once in the background (inside ZIP files too, and without the headers some NES, SNES and Lynx files carry), fetches the lists for the systems in your archive from the libretro database, and marks each version **Verified**, **Partly verified** or **Not in the lists** (often a hack, translation or bad dump). CHD, RVZ and other packed formats can't be checked. Admins see the totals, the games that didn't match, and can add official .dat files from DAT-o-MATIC or redump.org under **Admin, Verified dumps**.
+
+With a RetroAchievements web API key under **Admin, Settings**, games show their achievements. Each person adds their RetroAchievements username under **Account** to see what they've earned. Games are found by the checksum RetroAchievements uses for cartridges, or else by title, and the page says which, because achievements only unlock with the exact copy RetroAchievements supports.
+
+### Folders by platform
+
+In the apps, **Account, This device, Folders by platform** sorts downloads into a folder per platform: ES-DE, EmuDeck and RetroDECK names (gba, snes, psx), Batocera, Knulli and ROCKNIX names, full platform names, or your own. A game that is a single file goes straight into its platform folder, as front ends expect, so pointing ES-DE at the download folder is all it takes.
+
 ## Security and transfers
 
 - HTTPS from the first start. The apps remember the server's certificate and refuse any other.

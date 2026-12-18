@@ -35,12 +35,28 @@ interface Disk {
     fun size(ref: String): Long
     fun rename(ref: String, name: String): String
     fun delete(ref: String)
+    /** A subfolder path under parent, made where missing. Names are cleaned, and it never leaves parent. */
+    fun ensure(parent: String, rel: String): String
+    /** Moves a file into another folder under a free name based on name. */
+    fun moveTo(ref: String, from: String, to: String, name: String): String
     fun label(ref: String): String
     class Handle(val channel: FileChannel, private val close: Closeable) : Closeable {
         fun read(at: Long, buf: ByteArray, off: Int, len: Int): Boolean { val b = ByteBuffer.wrap(buf, off, len); var p = at; while (b.hasRemaining()) { val n = channel.read(b, p); if (n <= 0) return false; p += n }; return true }
         fun write(at: Long, buf: ByteArray, len: Int) { val b = ByteBuffer.wrap(buf, 0, len); var p = at; while (b.hasRemaining()) p += channel.write(b, p) }
         override fun close() { channel.close(); close.close() }
     }
+}
+
+/** The safe folder names in a relative path: no "..", nothing a file system forbids. */
+fun segments(rel: String): List<String> = rel.split('/', '\\').map { it.replace(Regex("[<>:\"|?*\\x00-\\x1f]"), " ").trim().trimEnd('.', ' ').take(80) }.filter { it.isNotEmpty() && it != "." && it != ".." }
+
+/** name, or "stem (2).ext" and so on when that is taken. */
+fun freeName(taken: Set<String>, name: String): String {
+    val low = taken.map { it.lowercase() }.toSet()
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+    var n = name; var i = 2
+    while (n.lowercase() in low) n = name.substring(0, dot) + " (${i++})" + name.substring(dot)
+    return n
 }
 
 class SafDisk(private val c: Context) : Disk {
@@ -97,6 +113,16 @@ class SafDisk(private val c: Context) : Disk {
     override fun size(ref: String) = one(Uri.parse(ref)).size
     override fun rename(ref: String, name: String) = DocumentsContract.renameDocument(r, Uri.parse(ref), name)?.toString() ?: ref
     override fun delete(ref: String) { DocumentsContract.deleteDocument(r, Uri.parse(ref)) }
+    override fun ensure(parent: String, rel: String): String {
+        var cur = root(Uri.parse(parent)).toString()
+        for (seg in segments(rel)) cur = children(cur).entries.firstOrNull { it.key.equals(seg, true) }?.value ?: child(cur, seg, true)
+        return cur
+    }
+    override fun moveTo(ref: String, from: String, to: String, name: String): String {
+        val n = freeName(children(to).keys, name)
+        val src = if (n != name) rename(ref, n) else ref
+        return DocumentsContract.moveDocument(r, Uri.parse(src), Uri.parse(from), Uri.parse(to))?.toString() ?: throw Fatal("The folder doesn't allow moving files.")
+    }
     override fun label(ref: String): String = runCatching { DocumentsContract.getDocumentId(root(Uri.parse(ref))).substringAfter(':').ifEmpty { "Storage" } }.getOrDefault(ref)
 
     companion object { const val PART = ".alxpart" }
@@ -117,5 +143,7 @@ class FileDisk : Disk {
     override fun size(ref: String) = File(ref).length()
     override fun rename(ref: String, name: String) = File(File(ref).parentFile, name).also { File(ref).renameTo(it) }.path
     override fun delete(ref: String) { File(ref).deleteRecursively() }
+    override fun ensure(parent: String, rel: String) = segments(rel).fold(File(parent)) { d, s -> File(d, s) }.also { it.mkdirs() }.path
+    override fun moveTo(ref: String, from: String, to: String, name: String) = File(to, freeName(File(to).list()!!.toSet(), name)).also { File(ref).renameTo(it) }.path
     override fun label(ref: String) = ref
 }

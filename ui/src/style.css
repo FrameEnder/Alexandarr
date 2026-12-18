@@ -355,3 +355,25 @@ html.pad .ds-tile[data-pad-at] .cover { outline: 3px solid var(--amber); outline
 /* Covers keep their full size while the picture loads, so nothing jumps. */
 .ds-tile { grid-template-columns: minmax(0, 1fr); width: 100%; } .ds-tile .cover { width: 100%; }
 .cover img { width: 100%; height: 100%; object-fit: cover; }
+
+/* ---- Release 3: verified dumps, achievements, folders ---- */
+.check { display: flex; gap: 8px; align-items: flex-start; font-size: .9rem; color: var(--soft); margin: 8px 0 0; } .check svg { flex: none; margin-top: 2px; }
+.check.ok { color: var(--verdi); } .check.ok b { color: var(--verdi); } .check.part { color: var(--amber); } .check.off svg { color: var(--soft); } .check b { font-weight: 600; color: var(--text); }
+.lib-check { padding: 0 32px; } .lib-check:empty { display: none; }
+.ach header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; } .ach header a { font-size: .88rem; }
+.ach-head { display: grid; gap: 8px; margin-bottom: 4px; } .ach-sum { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; } .ach-sum span { color: var(--soft); font-size: .92rem; }
+.ach-bar { height: 8px; margin: 0; } .ach-bar i { background: var(--verdi); }
+.ach-list { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 8px; margin-top: 12px; }
+.ach-list li { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 12px; align-items: start; background: var(--panel); padding: 10px; border-radius: 4px; }
+.ach-list img { width: 56px; height: 56px; border-radius: 3px; background: var(--deep); }
+.ach-list li:not(.got) { opacity: .78; } .ach-list li.got { box-shadow: inset 3px 0 var(--verdi); }
+.ach-list b, .ach-list span, .ach-list small { display: block; } .ach-list span { font-size: .88rem; color: var(--soft); margin: 2px 0 4px; } .ach-list small { font-size: .78rem; color: var(--soft); }
+.ra-who { display: flex; gap: 10px; align-items: center; } .ra-who img { border-radius: 50%; }
+.folders select { max-width: 420px; } .folders small code { font-size: .85em; overflow-wrap: anywhere; }
+.folders .link { justify-self: start; display: inline-flex; gap: 6px; align-items: center; padding: 4px 0; min-height: 0; background: none; color: var(--verdi); }
+.plat-folders { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px 14px; max-height: 360px; overflow-y: auto; padding: 4px 2px; }
+.plat-folders label { display: grid; grid-template-columns: minmax(0, 1fr) 130px; gap: 8px; align-items: center; font-size: .88rem; color: var(--soft); }
+.plat-folders input { min-height: 34px; padding: 4px 8px; }
+.dumps .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.dumps .stats > div { background: var(--panel); padding: 12px 14px; border-radius: 4px; display: grid; gap: 2px; } .dumps .stats span { color: var(--soft); font-size: .85rem; } .dumps .stats b { font-size: 1.4rem; }
+@media (max-width: 860px) { .lib-check { padding: 0 16px; } }

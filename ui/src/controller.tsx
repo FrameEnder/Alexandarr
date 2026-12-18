@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { bytes, date, img, native, useGet } from './api';
+import { startGame } from './retro';
 import { Cover, Field, Icon, Md, mover, useAction, useApp, useRoute, Wide } from './kit';
 import { focus, focusFirst, forceOn, onPad, onStick, setMode, usePad, usePadMode, type Mode } from './pad';
 import { Player } from './library';
@@ -188,7 +189,7 @@ function DsGame({ id, back }: { id: number; back: () => void }) {
   const t = v && down(transfers, (x) => x.version_id === v.id);
   useEffect(() => { if (g) focus(document.querySelector<HTMLElement>('.ds-open [data-pad-x], .ds-open .act button')); }, [g?.id, !!t]);
   if (!g) return <div className="loading" />;
-  const get = () => run.do(async () => { if (native) await native.startDownload({ version_id: v!.id, game_id: g.id, title: g.title }); else location.href = `/api/v1/versions/${v!.id}/archive.zip`; });
+  const get = () => run.do(async () => { if (native) await startGame(g, v!); else location.href = `/api/v1/versions/${v!.id}/archive.zip`; });
   return <div className="ds-open"><Cover g={g} w={220} /><div>
     <h2>{g.title}</h2><p className="soft">{[g.platform, g.release_date.slice(0, 4), v ? bytes(v.size) : ''].filter(Boolean).join(', ')}</p>
     {g.versions.length > 1 && <Field label="Version"><select value={v?.id} onChange={(e) => setVid(+e.target.value)}>{g.versions.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></Field>}

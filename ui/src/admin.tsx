@@ -3,6 +3,7 @@ import { ago, api, bytes, count, img, native, useGet } from './api';
 import { A, Confirm, Copy, Dialog, Empty, Field, Loading, Menu, useAction, useApp, useRoute } from './kit';
 import { reasonName } from './store';
 import { ControllerSettings } from './controller';
+import { DumpsAdmin, FolderSettings, RaAccount } from './retro';
 import type { ClientSettings, Role, UpdateInfo } from './types';
 
 // ---- Moderation ----
@@ -78,6 +79,7 @@ function Settings() {
     <h2 className="sec">Game databases</h2><p className="soft">Steam, GOG, Hasheous, libretro and Wikipedia work without a key. The free keys below add full details for console games and much more artwork.</p>
     <div className="panel stack"><h3>IGDB</h3><p className="soft">Best for ROMs. Make an application at dev.twitch.tv and copy its client ID and secret.</p><div className="two">{key('igdb_client_id', 'Client ID')}{key('igdb_client_secret', 'Client secret')}</div><div className="btns">{test('igdb')}{clear('igdb_client_id', 'igdb_client_secret')}</div></div>
     <div className="panel stack"><h3>SteamGridDB</h3><p className="soft">Alternative covers, backgrounds and logos. The key is under Preferences, API at steamgriddb.com.</p>{key('steamgriddb_key', 'API key')}<div className="btns">{test('steamgriddb')}{clear('steamgriddb_key')}</div></div>
+    <div className="panel stack"><h3>RetroAchievements</h3><p className="soft">Achievement lists for cartridge and disc games, and each person’s progress once they add their RetroAchievements name. The web API key is on your RetroAchievements settings page.</p>{key('ra_key', 'Web API key')}<div className="btns">{clear('ra_key')}</div></div>
     <div className="panel stack"><h3>RAWG</h3><p className="soft">A second opinion on every platform. Get a key at rawg.io/apidocs.</p>{key('rawg_key', 'API key')}<div className="btns">{test('rawg')}{clear('rawg_key')}</div></div>
     <div className="btns"><span className="soft">Check the sources without keys:</span><span>Steam</span>{test('steam')}<span>GOG</span>{test('gog')}</div>
     <footer className="sticky"><button type="button" disabled={!Object.keys(d).length} onClick={() => put({})}>Undo changes</button><button className="primary" disabled={!Object.keys(d).length || run.busy}>Save settings</button></footer></form>;
@@ -104,8 +106,8 @@ function Activity() {
 export function AdminPage() {
   const { q } = useRoute();
   const tab = q.get('tab') ?? 'overview';
-  const tabs: [string, string][] = [['overview', 'Overview'], ['accounts', 'Accounts'], ['settings', 'Settings'], ['activity', 'Activity']];
-  return <div className="wrap narrow"><h1>Admin</h1><div className="tabs main">{tabs.map(([k, n]) => <A key={k} aria-selected={k === tab} to={`/admin?tab=${k}`}>{n}</A>)}</div>{tab === 'overview' && <Overview />}{tab === 'accounts' && <Users />}{tab === 'settings' && <Settings />}{tab === 'activity' && <Activity />}</div>;
+  const tabs: [string, string][] = [['overview', 'Overview'], ['accounts', 'Accounts'], ['settings', 'Settings'], ['dumps', 'Verified dumps'], ['activity', 'Activity']];
+  return <div className="wrap narrow"><h1>Admin</h1><div className="tabs main">{tabs.map(([k, n]) => <A key={k} aria-selected={k === tab} to={`/admin?tab=${k}`}>{n}</A>)}</div>{tab === 'overview' && <Overview />}{tab === 'accounts' && <Users />}{tab === 'settings' && <Settings />}{tab === 'dumps' && <DumpsAdmin />}{tab === 'activity' && <Activity />}</div>;
 }
 
 // ---- Your account, and this device ----
@@ -124,6 +126,7 @@ function Device() {
   const std = 'https://github.com/FrameEnder/Alexandarr';
   return <><h2 className="sec">This device</h2><div className="panel stack">
     <div className="field"><span>Download folder</span><div className="picked"><code>{s.downloadDir || 'Not chosen yet'}</code><button onClick={() => run.do(async () => set(await native!.pickDownloadDir()))}>Change</button></div></div>
+    <FolderSettings s={s} set={set} />
     <Field label="Connections per transfer" hint="More can be faster on quick networks. 6 suits most."><input type="number" min={1} max={16} value={s.connections} onChange={(e) => { const n = Math.max(1, Math.min(16, +e.target.value || 1)); set({ ...s, connections: n }); void native!.setSettings({ connections: n }); }} /></Field></div>
     <h2 className="sec">Updates</h2><div className="panel stack">
       <form className="field" onSubmit={(e) => { e.preventDefault(); void save({ updateRepo: repo }, 'Update source saved'); }}><span>Update from this repository</span><div className="inline"><input value={repo} onChange={(e) => setRepo(e.target.value)} aria-label="Update repository" /><button disabled={repo === s.updateRepo || run.busy}>Save</button>{s.updateRepo !== std && <button type="button" onClick={() => save({ updateRepo: std }, 'Back to the standard repository')}>Reset</button>}</div><small>Any GitHub, Gitea or Forgejo repository that publishes releases of this app. Updates run with your permissions, so use only one you trust.</small></form>
@@ -142,6 +145,7 @@ export function AccountPage() {
   const [pw, setPw] = useState({ current_password: '', new_password: '' });
   const run = useAction();
   return <div className="wrap narrow"><h1>{me.username}</h1><p className="soft">{ROLE.find((r) => r[0] === me.role)![1]} since {new Date(me.created_at * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'long' })}</p>
+    <RaAccount />
     {native && <Device />}
     <ControllerSettings />
     <h2 className="sec">API keys</h2><p className="soft">A key signs an app or script in as you. Make one per device, so you can revoke one without the others.</p>

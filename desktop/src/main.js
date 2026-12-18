@@ -7,7 +7,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const http = require('./net');
 const update = require('./update');
-const { scan } = require('./transfers');
+const { scan, subfolder } = require('./transfers');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -82,7 +82,10 @@ const api = {
     picks.clear();
     await engine('uploadAll', jobs);
   },
-  startDownload: (o) => engine('download', { server: cfg.current, version_id: Number(o.version_id), game_id: Number(o.game_id), title: String(o.title), target: cfg.downloadDir }),
+  // folder: a subfolder of the download folder, such as the platform's folder for ES-DE. flat: a single-file
+  // game goes straight into it instead of into a folder of its own.
+  startDownload: (o) => engine('download', { server: cfg.current, version_id: Number(o.version_id), game_id: Number(o.game_id), title: String(o.title),
+    target: subfolder(cfg.downloadDir, o.folder), flat: !!o.flat }),
   transfers: () => view(transfers),
   async transferAction(id, action) {
     if (action !== 'open') return engine('act', id, action);
@@ -91,12 +94,13 @@ const api = {
     const e = await shell.openPath(t.path);
     if (e) throw new Error(e);
   },
-  settings: () => ({ downloadDir: cfg.downloadDir, connections: cfg.connections, updateRepo: cfg.updateRepo, autoCheck: cfg.autoCheck, fullScreen: !!cfg.fullScreen }),
+  settings: () => ({ downloadDir: cfg.downloadDir, connections: cfg.connections, updateRepo: cfg.updateRepo, autoCheck: cfg.autoCheck, fullScreen: !!cfg.fullScreen, folders: cfg.folders ?? null }),
   async setSettings(s) {
     if (s.connections !== undefined) { cfg.connections = Math.max(1, Math.min(16, Number(s.connections) || 6)); await engine('connections', cfg.connections); }
     if (s.updateRepo !== undefined) { cfg.updateRepo = update.repoUrl(update.parseRepo(s.updateRepo)); release = undefined; }
     if (s.autoCheck !== undefined) cfg.autoCheck = !!s.autoCheck;
     if (s.fullScreen !== undefined) { cfg.fullScreen = !!s.fullScreen; win?.setFullScreen(cfg.fullScreen); }
+    if (s.folders !== undefined) cfg.folders = s.folders && typeof s.folders === 'object' ? JSON.parse(JSON.stringify(s.folders)) : null;
     save(); return api.settings();
   },
   async pickDownloadDir() { const r = await dialog.showOpenDialog(win, { title: 'Choose where downloads go', defaultPath: cfg.downloadDir, properties: ['openDirectory', 'createDirectory'] }); if (!r.canceled && r.filePaths[0]) { cfg.downloadDir = r.filePaths[0]; save(); } return api.settings(); },

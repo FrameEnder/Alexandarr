@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, api, bytes, count, date, img, native, useGet } from './api';
+import { Achievements, CheckBadge, startGame } from './retro';
 import { A, Confirm, Dialog, Empty, Ext, Field, go, Icon, Loading, Md, Menu, mover, searchTo, useAction, useApp, useRoute, Wide } from './kit';
 import { DeleteLocal, MarkBar, Player, SaveShelf, TrailerThumb } from './library';
 import type { Count, FullGame, Game, Home, Page, Trailer, Version } from './types';
@@ -227,9 +228,10 @@ function Get({ g }: { g: FullGame }) {
   const v: Version | undefined = g.versions.find((x) => x.id === vid) ?? g.versions[0];
   if (!v) return <section className="get"><div><h2>{g.title}</h2><p>This listing has no files.</p></div></section>;
   const t = transfers.find((x) => x.dir === 'down' && x.version_id === v.id && x.state !== 'error');
-  const start = () => native ? run.do(() => native!.startDownload({ version_id: v.id, game_id: g.id, title: g.title })) : v.file_count === 1 && v.kind === 'file' ? (location.href = `/api/v1/versions/${v.id}/files/0`) : setWeb(true);
+  const start = () => native ? run.do(() => startGame(g, v)) : v.file_count === 1 && v.kind === 'file' ? (location.href = `/api/v1/versions/${v.id}/files/0`) : setWeb(true);
   return <section className="get">
     <div><h2>Download {g.title}</h2>
+      <CheckBadge c={v?.check} />
       {t?.state === 'done' && native && <p className="onhere"><Icon n="check" s={16} />On this {native.platform === 'android' ? 'device' : 'computer'}{t.path && `, in ${t.path}`}. <DeleteLocal t={t} className="link" /></p>}
       {g.versions.length > 1 ? <label>Version <select value={v.id} onChange={(e) => set(+e.target.value)}>{g.versions.map((x) => <option key={x.id} value={x.id}>{x.label} ({bytes(x.size)})</option>)}</select></label> : <p>{v.label}</p>}
       <p className="soft">{v.kind === 'folder' ? `Folder with ${count(v.file_count, 'file')}` : v.name}. Uploaded {ago(v.created_at).toLowerCase()}{v.uploader && ` by ${v.uploader}`}.</p></div>
@@ -282,6 +284,7 @@ export function GamePage({ id }: { id: string }) {
       <div className="cols"><div>
         <Get g={g} />
         {g.description && <section><h2 className="sec">About this game</h2><Md text={g.description} /></section>}
+        <Achievements g={g} />
         {g.requirements && <section><h2 className="sec">System requirements</h2><Md text={g.requirements} /></section>}
         {g.versions.length > 0 && (g.versions.length > 1 || me.role === 'admin') && <section><h2 className="sec">Versions</h2><div className="table stack"><table><tbody>{g.versions.map((v) => <tr key={v.id}><td><b>{v.label}</b><small>{v.name}</small></td><td>{bytes(v.size)}</td><td>{ago(v.created_at)}</td><td>{v.uploader}</td>{me.role === 'admin' && <td className="act"><button disabled={run.busy} onClick={() => run.do(async () => { const r = await api('POST', `/versions/${v.id}/verify`); if (!r.ok) throw new Error(`Damaged: ${r.damaged.slice(0, 3).join(', ')}${r.damaged.length > 3 ? ` and ${r.damaged.length - 3} more` : ''}`); }, 'Every file is intact')}>Check files</button><button onClick={() => open(v.id)}>Delete</button></td>}</tr>)}</tbody></table></div></section>}
         <p><A to={`/upload?game=${g.id}`}>Upload another version</A></p>

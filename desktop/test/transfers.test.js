@@ -156,3 +156,21 @@ test('unsafe paths from a server are refused', () => {
   for (const p of ['../x', '/etc/passwd', 'a/../../x', '', 'a//b', '..\\x']) assert.throws(() => safePath('/tmp/root', p), p);
   assert.equal(safePath('/tmp/root', 'a/b.txt'), path.resolve('/tmp/root/a/b.txt'));
 });
+
+test('a single-file game goes straight into its platform folder', async () => {
+  const rom = path.join(dir, 'Pocket Hero (USA).gba');
+  fs.writeFileSync(rom, crypto.randomBytes(300000));
+  const e = engine('flat');
+  const up = await settle(e, e.upload({ server: 's', source: rom, title: '' }));
+  const { subfolder } = require('../src/transfers');
+  const target = subfolder(path.join(dir, 'roms'), 'gba/../../escape');
+  assert.equal(target, path.join(dir, 'roms', 'gba', 'escape'));
+  const a = await settle(e, e.download({ server: 's', version_id: up.version_id, game_id: up.game_id, title: 'Pocket Hero', target: subfolder(path.join(dir, 'roms'), 'gba'), flat: true }));
+  assert.equal(a.path, path.join(dir, 'roms', 'gba', 'Pocket Hero (USA).gba'));
+  const b = await settle(e, e.download({ server: 's', version_id: up.version_id, game_id: up.game_id, title: 'Pocket Hero', target: subfolder(path.join(dir, 'roms'), 'gba'), flat: true }));
+  assert.equal(b.path, path.join(dir, 'roms', 'gba', 'Pocket Hero (USA) (2).gba'));
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'roms', 'gba')).sort(), ['Pocket Hero (USA) (2).gba', 'Pocket Hero (USA).gba']);
+  assert.ok(fs.readFileSync(a.path).equals(fs.readFileSync(rom)));
+  await e.act(b.id, 'delete');
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'roms', 'gba')), ['Pocket Hero (USA).gba']);
+});

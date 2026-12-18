@@ -90,6 +90,22 @@ class EngineTest {
         assertTrue(Net.json(server, "GET", "/games?per_page=1").getInt("total") - before <= 1)
     }
 
+    @Test fun singleFileGoesIntoItsPlatformFolder() {
+        val rom = File(dir, "Pocket Hero (USA).gba").apply { writeBytes(Random.nextBytes(300_000)) }
+        val up = engine("flatup").also { it.upload("s", rom.path, rom.name, 0, "", JSONObject()) }
+        val v = settle(up)
+        val disk = FileDisk()
+        val gba = disk.ensure(File(dir, "roms2").path, "gba/../..//x:y")
+        assertEquals(File(dir, "roms2/gba/x y").path, gba)
+        val target = disk.ensure(File(dir, "roms2").path, "gba")
+        val a = engine("flat1"); a.download("s", v.getLong("version_id"), v.getLong("game_id"), "Pocket Hero", target, true)
+        assertEquals(File(target, "Pocket Hero (USA).gba").path, settle(a).getString("path"))
+        val b = engine("flat2"); b.download("s", v.getLong("version_id"), v.getLong("game_id"), "Pocket Hero", target, true)
+        assertEquals(File(target, "Pocket Hero (USA) (2).gba").path, settle(b).getString("path"))
+        assertEquals(setOf("Pocket Hero (USA).gba", "Pocket Hero (USA) (2).gba", "x y"), File(target).list()!!.toSet())
+        assertTrue(File(target, "Pocket Hero (USA).gba").readBytes().contentEquals(rom.readBytes()))
+    }
+
     @Test fun anotherCertificateIsRefused() {
         val bad = server.copy(fingerprint = server.fingerprint.reversed())
         val e = assertThrows(java.io.IOException::class.java) { Net.json(bad, "GET", "/me") }

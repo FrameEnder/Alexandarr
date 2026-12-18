@@ -1,5 +1,5 @@
 export type Role = 'admin' | 'mod' | 'user';
-export interface Me { id: number; username: string; role: Role; created_at: number; session: boolean }
+export interface Me { id: number; username: string; role: Role; created_at: number; session: boolean; ra_user?: string | null; ra_enabled?: boolean }
 export interface Art { cover: string | null; hero: string | null; logo: string | null; header: string | null }
 export type ArtKind = keyof Art | 'screenshots';
 export interface Game {
@@ -14,11 +14,13 @@ export type MarkKind = 'favorite' | 'played' | 'ignored';
 export interface Collection { id: number; name: string; count: number; updated_at: number; games: Game[] }
 export interface Library { counts: Record<MarkKind | 'downloaded', number>; collections: Collection[] }
 export interface Shelf { id: number; title: string; note: string; rule: Record<string, string> | null; games: Game[] }
-export interface Version { id: number; label: string; kind: 'file' | 'folder'; name: string; size: number; file_count: number; uploader: string | null; created_at: number }
+/** How a version compares with the No-Intro and Redump lists. */
+export interface Check { state: 'verified' | 'partial' | 'unmatched' | 'unknown' | 'packed' | 'none' | 'pending'; source?: string; name?: string; matched?: number; total?: number }
+export interface Version { id: number; label: string; kind: 'file' | 'folder'; name: string; size: number; file_count: number; uploader: string | null; created_at: number; check?: Check }
 export interface FullGame extends Game {
   description: string; website: string; requirements: string; links: [string, string][]; features: string[]; locked: string[]; versions: Version[];
   meta_note: string; provider: string | null; provider_id: string | null; uploader: string | null; can_edit: boolean; open_flags?: number; updated_at: number;
-  trailers: Trailer[]; mine: Mine;
+  trailers: Trailer[]; mine: Mine; ra?: { id: number; achievements: number; points: number; how: string } | null;
 }
 export interface Count { name: string; count: number; art?: string | null }
 export interface Home { total: number; featured: Game[]; recent: Game[]; popular: Game[]; top_rated: Game[]; for_you: { because: string[]; games: Game[] }; shelves: Shelf[]; genres: Count[]; tags: Count[]; platforms: Count[] }
@@ -37,7 +39,7 @@ export type PickKind = 'files' | 'folder' | 'each';
 export interface UploadOptions { items: { token: string; path: string }[]; name: string; size: number; title: string; label: string; platform: string; game_id: number | null }
 export interface Saved { id: string; url: string; name: string; username: string; fingerprint: string }
 export interface Probe { url: string; name: string; version: string; fingerprint: string; trusted: boolean; setup_required: boolean }
-export interface ClientSettings { downloadDir: string; connections: number; updateRepo: string; autoCheck: boolean; dual?: boolean; swapScreens?: boolean; secondScreen?: boolean; fullScreen?: boolean }
+export interface ClientSettings { downloadDir: string; connections: number; updateRepo: string; autoCheck: boolean; dual?: boolean; swapScreens?: boolean; secondScreen?: boolean; fullScreen?: boolean; folders?: import('./folders').Folders | null }
 export interface UpdateInfo { current: string; latest: string; available: boolean; notes: string; page: string }
 
 /** What moves files. The web page, the desktop app and the Android app each provide one. */
@@ -66,7 +68,8 @@ export interface Native extends Mover {
   connect(o: { url: string; fingerprint: string; apiKey?: string; username?: string; password?: string }): Promise<void>;
   useServer(id: string | null): Promise<void>;
   forgetServer(id: string): Promise<void>;
-  startDownload(o: { version_id: number; game_id: number; title: string }): Promise<string>;
+  /** folder: a subfolder of the download folder. flat: a one-file game goes straight into it. */
+  startDownload(o: { version_id: number; game_id: number; title: string; folder?: string; flat?: boolean }): Promise<string>;
   settings(): Promise<ClientSettings>;
   setSettings(s: Partial<ClientSettings>): Promise<ClientSettings>;
   pickDownloadDir(): Promise<ClientSettings>;

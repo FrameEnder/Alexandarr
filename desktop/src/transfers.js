@@ -30,6 +30,12 @@ function safePath(root, rel) {
   return full;
 }
 const UNREACHABLE = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN', 'ENOTFOUND', 'EAI_AGAIN']);
+/** A subfolder of root, made only of safe names, never outside it. */
+function subfolder(root, rel) {
+  const parts = String(rel ?? '').split(/[\\/]+/).map((x) => folderName(x)).filter((x) => x && x !== 'Game' && x !== '.' && x !== '..');
+  return parts.length ? path.join(root, ...parts) : root;
+}
+
 const folderName = (s) => s.replace(/[<>:"/\\|?*\0-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 120) || 'Game';
 
 /** Lists a file, a folder, or a hand-picked set of files ({name, items: [{path, from}]}) the way the server wants it. */
@@ -124,10 +130,10 @@ class Engine extends EventEmitter {
   job({ server, source, title, label = '', platform = '', game_id = null, size = 0 }) { return { dir: 'up', server, source, title: title || source.name || path.basename(source), opts: { title: title || '', label, platform, game_id }, size, game_id: game_id ?? undefined }; }
   upload(o) { return this.add(this.job(o)); }
   uploadAll(list) { return this.addAll(list.map((o) => this.job(o))); }
-  download({ server, version_id, game_id, title, target }) {
+  download({ server, version_id, game_id, title, target, flat }) {
     const same = [...this.jobs.values()].find((j) => j.dir === 'down' && j.server === server && j.version_id === version_id && j.state !== 'done');
     if (same) { this.act(same.id, 'resume'); return same.id; }
-    return this.add({ dir: 'down', server, version_id, game_id, title, target, size: 0 });
+    return this.add({ dir: 'down', server, version_id, game_id, title, target, flat: !!flat, size: 0 });
   }
 
   /** One download and one upload at a time: each already uses every connection it can. */
@@ -372,6 +378,16 @@ class Engine extends EventEmitter {
       if ((await fsp.stat(f.full)).size !== f.size) throw new Error(`${f.path} has the wrong size on disk.`);
       if (f.exec && !WIN) await fsp.chmod(f.full, 0o755);
     }
+    if (j.flat && files.length === 1 && !m.dirs.length && !files[0].path.includes('/')) {
+      // A single-file game goes straight into the folder, as front ends like ES-DE expect.
+      const name = path.basename(files[0].full), ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
+      let final = path.join(j.target, name);
+      for (let i = 2; fs.existsSync(final); i++) final = path.join(j.target, `${stem} (${i})${ext}`);
+      await fsp.rename(files[0].full, final);
+      await fsp.rm(j.work, { recursive: true, force: true });
+      j.path = final; j.work = undefined; j.have = undefined;
+      return;
+    }
     let final = j.final;
     for (let i = 2; fs.existsSync(final); i++) final = `${j.final} (${i})`;
     await fsp.rename(j.work, final);
@@ -413,4 +429,4 @@ function explain(e) {
   }
 }
 
-module.exports = { Engine, scan, safePath, folderName };
+module.exports = { Engine, scan, safePath, folderName, subfolder };

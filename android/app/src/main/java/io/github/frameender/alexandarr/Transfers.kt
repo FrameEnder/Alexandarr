@@ -79,9 +79,9 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
         JSONObject().put("dir", "up").put("server", server).put("source", source).put("title", title.ifEmpty { name }).put("size", size).put("opts", opts)
     fun upload(server: String, source: String, name: String, size: Long, title: String, opts: JSONObject) = add(job(server, source, name, size, title, opts))
     fun uploadAll(l: List<JSONObject>) = addAll(l)
-    fun download(server: String, version: Long, game: Long, title: String, target: String): String {
+    fun download(server: String, version: Long, game: Long, title: String, target: String, flat: Boolean = false): String {
         jobs.values.firstOrNull { !it.up && it.j.getString("server") == server && it.j.getLong("version_id") == version && it.state != "done" }?.let { resume(it.id); return it.id }
-        return add(JSONObject().put("dir", "down").put("server", server).put("version_id", version).put("game_id", game).put("title", title).put("target", target).put("size", 0))
+        return add(JSONObject().put("dir", "down").put("server", server).put("version_id", version).put("game_id", game).put("title", title).put("target", target).put("flat", flat).put("size", 0))
     }
 
     private val tries = java.util.concurrent.atomic.AtomicInteger()
@@ -341,6 +341,16 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
             }
         } finally { keep() }
         b.state = "finishing"; b.rate = 0.0; changed()
+        if (b.j.optBoolean("flat") && n == 1 && m.getJSONArray("dirs").length() == 0 && !paths[0].contains('/')) {
+            // A single-file game goes straight into the folder, as front ends like ES-DE expect.
+            val moved = runCatching { disk.moveTo(refs[0]!!, work, b.j.getString("target"), paths[0]) }.getOrNull()
+            if (moved != null) {
+                runCatching { disk.delete(work) }
+                b.j.put("path", disk.label(moved)); b.j.put("final", moved); b.j.remove("work"); b.j.remove("have")
+                known.delete()
+                return
+            }
+        }
         val final = disk.rename(work, name)
         b.j.put("path", disk.label(final)); b.j.put("final", final); b.j.remove("work"); b.j.remove("have")
         known.delete()

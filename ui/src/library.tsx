@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, bytes, count, date, img, native, useGet } from './api';
+import { Achievements, CheckBadge, startGame } from './retro';
 import { A, Confirm, Cover, Dialog, Empty, Ext, Field, go, Icon, Loading, Menu, mover, searchTo, useAction, useApp, Wide } from './kit';
 import type { Art, Collection, FullGame, Game, MarkKind, Mine, Shelf, Trailer, Transfer } from './types';
 
@@ -175,7 +176,7 @@ function PlayBar({ g }: { g: FullGame }) {
   const run = useAction();
   const v = g.versions[0];
   const t = transfers.find((x) => x.dir === 'down' && x.game_id === g.id && x.state !== 'error' && (x.state === 'done' || x.version_id === v?.id));
-  const start = () => native ? run.do(() => native!.startDownload({ version_id: v.id, game_id: g.id, title: g.title }), 'Download started') : v.file_count === 1 && v.kind === 'file' ? (location.href = `/api/v1/versions/${v.id}/files/0`) : setWeb(true);
+  const start = () => native ? run.do(() => startGame(g, v), 'Download started') : v.file_count === 1 && v.kind === 'file' ? (location.href = `/api/v1/versions/${v.id}/files/0`) : setWeb(true);
   const pct = t ? Math.floor((t.done / Math.max(1, t.size)) * 100) : 0;
   return <>
     {!v ? <button disabled className="lib-go">No files</button>
@@ -215,10 +216,12 @@ function GameView({ id, reload }: { id: number; reload: () => void }) {
         </Menu>
       </span>
     </div>
+    <div className="lib-check"><CheckBadge c={v?.check} /></div>
     {local && <p className="onhere"><Icon n="check" s={16} />{local.path ? `In ${local.path}` : 'Downloaded to this device'}. <DeleteLocal t={local} className="link" /></p>}
     <div className="lib-cols">
       <div>
         {g.short_description && <section><h2 className="sec">About</h2><p>{g.short_description}</p><p><A to={`/game/${g.id}`}>Store page, trailers and full description</A></p></section>}
+        <Achievements g={g} />
         {g.screenshots.length > 0 && <section><h2 className="sec">Screenshots</h2><div className="lib-shots">{g.screenshots.slice(0, 6).map((s) => <A key={s} to={`/game/${g.id}`}><img src={img(s, 400)} alt="" loading="lazy" /></A>)}</div></section>}
       </div>
       <aside>
