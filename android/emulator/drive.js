@@ -127,7 +127,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await w.evaluate((id) => { location.hash = `/game/${id}`; }, gid); await w.waitForSelector('.mine-bar');
     await w.click('.mine-bar >> text=Add to favorites'); await w.waitForSelector('.mine-bar button.on');
     await snap('10_game');
-    await w.evaluate(() => { location.hash = '/library/favorite'; }); await w.waitForSelector('.cov');
+    await w.evaluate(() => { location.hash = '/library'; }); await w.waitForSelector('.lib-row'); await snap('10b_library');
     await w.evaluate(() => { location.hash = '/'; }); await w.waitForSelector('text=Recommended for you'); await snap('11_home');
 
     // Play the trailer for real in Chrome, through the same server.
@@ -148,7 +148,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   } catch (e) {
     console.error(e); await snap('error').catch(() => {});
     // What each page of the app shows, to see why.
-    for (const v of await d.webViews().catch(() => [])) {
+    for (const v of d.webViews()) {
       const p = await v.page().catch(() => null); if (!p) continue;
       for (const q of p.context().pages()) console.error('page:', await q.evaluate(() => JSON.stringify({ screen: window.alexandarr?.screen, at: location.href, text: document.body.innerText.slice(0, 300), html: document.body.innerHTML.length })).catch((x) => String(x)));
     }
