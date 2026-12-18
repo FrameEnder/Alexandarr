@@ -10,7 +10,9 @@ mod downloads;
 mod error;
 mod files;
 mod games;
+mod library;
 mod meta;
+mod recommend;
 mod tls;
 mod uploads;
 
@@ -122,7 +124,18 @@ pub fn router(app: App) -> Router {
         .route("/games/suggest", get(games::suggest))
         .route("/games/random", get(games::random))
         .route("/games/{id}", get(games::get).patch(games::patch).delete(games::delete))
-        .route("/games/{id}/related", get(games::related))
+        .route("/games/{id}/related", get(recommend::related))
+        .route("/games/{id}/marks/{kind}", put(library::set_mark).delete(library::clear_mark))
+        .route("/recommendations", get(recommend::list))
+        .route("/library", get(library::summary))
+        .route("/library/{name}", get(library::section))
+        .route("/collections", get(library::list_collections).post(library::create_collection))
+        .route("/collections/{id}", get(library::get_collection).patch(library::rename_collection).delete(library::delete_collection))
+        .route("/collections/{id}/games/{game}", put(library::add_to_collection).delete(library::remove_from_collection))
+        .route("/shelves", get(library::list_shelves).post(library::create_shelf))
+        .route("/shelves/order", post(library::order_shelves))
+        .route("/shelves/{id}", get(library::get_shelf).patch(library::edit_shelf).delete(library::delete_shelf))
+        .route("/shelves/{id}/games/{game}", put(library::add_to_shelf).delete(library::remove_from_shelf))
         .route("/games/{id}/history", get(games::history))
         .route("/games/{id}/history/{rev}/restore", post(games::revert))
         .route("/games/{id}/identify", get(games::candidates).post(games::identify))
@@ -155,12 +168,13 @@ pub fn router(app: App) -> Router {
         .route("/versions/{id}/archive.zip", get(downloads::archive))
         .route("/games/{id}/art/{kind}", put(games::upload_art).layer(DefaultBodyLimit::max(art::MAX_BYTES + 1024)))
         .route("/art/{hash}", get(art::get))
+        .route("/trailers/steam/{*path}", get(library::steam_trailer))
         .route("/art-preview", get(art::remote));
     let h = |k: &'static str, v: &'static str| SetResponseHeaderLayer::if_not_present(HeaderName::from_static(k), HeaderValue::from_static(v));
     Router::new().nest("/api/v1", json_api.merge(bulk))
         .fallback_service(Router::new().fallback(ui).layer(CompressionLayer::new()))
         .layer(h("x-content-type-options", "nosniff")).layer(h("referrer-policy", "no-referrer")).layer(h("x-frame-options", "DENY"))
-        .layer(h("content-security-policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"))
+        .layer(h("content-security-policy", "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"))
         .with_state(app)
 }
 
@@ -226,6 +240,7 @@ async fn main() -> anyhow::Result<()> {
     uploads::sweep(&app);
     tokio::spawn(meta::worker(app.clone(), rx));
     app.requeue(&["pending", "error"]);
+    tokio::spawn(meta::backfill_trailers(app.clone()));
     let a = app.clone();
     tokio::spawn(async move {
         loop {

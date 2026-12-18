@@ -76,6 +76,8 @@ class MainActivity : Activity() {
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.textZoom = 100
+        // Trailers start when chosen, and play silently on the upper screen.
+        settings.mediaPlaybackRequiresUserGesture = false
         webViewClient = Client()
         webChromeClient = WebChromeClient()
         addJavascriptInterface(Bridge(this), "AlexNative")
@@ -180,7 +182,7 @@ class MainActivity : Activity() {
                 var b = assets.open(if (name == "native.js") name else "ui/$name").use { it.readBytes() }
                 if (name == "index.html") b = String(b).replaceFirst("<head>", "<head><script src=\"./native.js\"></script>").toByteArray()
                 val type = when (name.substringAfterLast('.')) { "html" -> "text/html"; "js" -> "text/javascript"; "css" -> "text/css"; "svg" -> "image/svg+xml"; "woff2" -> "font/woff2"; else -> "application/octet-stream" }
-                answer(200, type, b, mapOf("Content-Security-Policy" to "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-src 'none'"))
+                answer(200, type, b, mapOf("Content-Security-Policy" to "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-src 'none'"))
             } catch (_: java.io.IOException) { answer(404, "text/plain", ByteArray(0)) }
         }
     }

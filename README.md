@@ -69,6 +69,18 @@ Box art for ROMs comes from libretro. Steam, GOG, Hasheous, libretro and Wikiped
 
 Discs of one game, a `.cue` or `.gdi` with its tracks, parts of one archive, GOG's `.bin` parts, and a Switch game with its updates are kept together as one game. You see the list before anything is sent, and files the archive already has start unticked. ISO, BIN, CHD and similar images don't say which console they are for, so name their folder after it (`PS2`, `Sony - PlayStation 2`) or choose the platform for the batch.
 
+## Your library, recommendations and shelves
+
+Every game page has **Add to favorites**, **Mark as played**, **Add to a collection** and **Not interested**. Your **Library** gathers them, along with everything you've downloaded and the collections you make. Collections are yours alone.
+
+**Recommended for you** on the front page works much like a store's. It looks at what each game is (its tags, with rarer ones counting more, genres, developer, publisher, platform, decade and features) and at what you did: downloads, favorites, played games, collections and listings you keep coming back to, with older activity fading. It also looks at what other people on the server have in common with you. Ratings and new arrivals give a small lift, and the picks are spread out so one tag or developer doesn't fill the row. Each pick says why it was chosen. **Not interested** keeps a game out. **Your discovery queue** (under New and popular) shows a dozen picks one at a time, skipping games you looked at in the last month.
+
+Moderators and admins curate **shelves**: rows on everyone's front page. A shelf is either picked by hand (use **Add to a shelf** on a game's page) or filled from a search and kept up to date (use **Save as a shelf** on any search). Arrange them under **Shelves**, linked from the front page.
+
+### Trailers
+
+Trailers are found with the rest of a game's details: from Steam for PC games, and from IGDB (as YouTube videos) when an admin has added an IGDB key. Listings that were already matched get their trailers looked up in the background after the update. Steam trailers play right in the listing, streamed through the server, so the apps never contact Steam themselves. YouTube trailers open on YouTube. Editors can add a YouTube trailer, remove trailers or change their order under **Edit listing, Trailers**.
+
 ## Security and transfers
 
 - HTTPS from the first start. The apps remember the server's certificate and refuse any other.

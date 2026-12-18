@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, api, bytes, count, date, img, native, useGet } from './api';
-import { A, Confirm, Cover, Dialog, Empty, Ext, Field, go, Icon, Loading, Md, Menu, mover, searchTo, useAction, useApp, useRoute, Wide } from './kit';
-import type { Count, FullGame, Game, Home, Page, Version } from './types';
+import { A, Confirm, Dialog, Empty, Ext, Field, go, Icon, Loading, Md, Menu, mover, searchTo, useAction, useApp, useRoute, Wide } from './kit';
+import { MarkBar, Player, SaveShelf, TrailerThumb } from './library';
+import type { Count, FullGame, Game, Home, Page, Trailer, Version } from './types';
 
 const Tags = ({ list, n = 5 }: { list: string[]; n?: number }) => <span className="tags">{list.slice(0, n).map((t) => <A key={t} to={searchTo({ tags: t })}>{t}</A>)}</span>;
 const year = (g: Game) => g.release_date.slice(0, 4);
@@ -44,15 +45,16 @@ function Stage({ games }: { games: Game[] }) {
   </section>;
 }
 
-function Row({ title, games, more }: { title: string; games: Game[]; more?: string }) {
+function Row({ title, games, more, moreText = 'Browse all', note }: { title: string; games: Game[]; more?: string; moreText?: string; note?: string }) {
   const r = useRef<HTMLDivElement>(null);
   const move = (d: number) => r.current?.scrollBy({ left: d * r.current.clientWidth, behavior: 'smooth' });
   if (!games.length) return null;
   return <section className="wrap row">
-    <header><h2 className="sec">{title}</h2>{more && <A to={more}>Browse all</A>}</header>
+    <header><h2 className="sec">{title}</h2>{more && <A to={more}>{moreText}</A>}</header>
+    {note && <p className="soft rownote">{note}</p>}
     <div className="shelf">
       {games.length > 4 && <button className="arrow l" tabIndex={-1} onClick={() => move(-1)} aria-label="Back"><Icon n="left" s={28} /></button>}
-      <div className="track" ref={r}>{games.map((g) => <A key={g.id} to={`/game/${g.id}`} className="card"><Wide g={g} /><span className="under"><b>{g.title}</b><small>{[g.platform, year(g)].filter(Boolean).join(', ')}</small></span></A>)}</div>
+      <div className="track" ref={r}>{games.map((g) => <A key={g.id} to={`/game/${g.id}`} className="card"><Wide g={g} /><span className="under"><b>{g.title}</b><small>{[g.platform, year(g)].filter(Boolean).join(', ')}</small>{g.reason && <small className="why">{g.reason.text}</small>}</span></A>)}</div>
       {games.length > 4 && <button className="arrow r" tabIndex={-1} onClick={() => move(1)} aria-label="More"><Icon n="right" s={28} /></button>}
     </div>
   </section>;
@@ -76,13 +78,16 @@ function Lists({ h }: { h: Home }) {
 }
 
 export function HomePage() {
+  const { me } = useApp();
   const { data: h, error } = useGet<Home>('/home');
   if (!h) return <Loading error={error} />;
   if (!h.total) return <Empty title="The archive is empty"><p>Upload a game and its box art, description and tags are found for you.</p><p><A to="/upload" className="btn primary">Upload a game</A></p></Empty>;
   return <>
     {h.featured.length > 0 && <Stage games={h.featured} />}
+    <Row title="Recommended for you" games={h.for_you.games} more="/discover" moreText="Your discovery queue" note={h.for_you.because.length ? `From what you like: ${h.for_you.because.join(', ')}` : 'Favorite games and mark what you’ve played to sharpen these picks.'} />
+    {h.shelves.map((s) => <Row key={s.id} title={s.title} note={s.note} games={s.games} more={`/shelves/${s.id}`} moreText="See the shelf" />)}
+    {me.role !== 'user' && <p className="wrap soft">{h.shelves.length ? <A to="/shelves">Arrange the shelves</A> : <>No curated shelves yet. <A to="/shelves">Make one</A>.</>}</p>}
     <Row title="Recently added" games={h.recent} more={searchTo({ sort: 'added' })} />
-    {h.for_you.games.length > 0 && <Row title={`Because you downloaded ${h.for_you.because.slice(0, 2).join(' and ')} games`} games={h.for_you.games} />}
     {h.genres.length > 0 && <section className="wrap"><h2 className="sec">Browse by genre</h2><div className="tiles">{h.genres.slice(0, 8).map((c) => <A key={c.name} to={searchTo({ genres: c.name })} className="tile">{c.art && <img src={img(c.art, 320)} alt="" loading="lazy" />}<b>{c.name}</b></A>)}</div></section>}
     <Lists h={h} />
     {h.platforms.length > 1 && <section className="wrap"><h2 className="sec">Browse by platform</h2><div className="chips">{h.platforms.map((c) => <A key={c.name} to={searchTo({ platform: c.name })}>{c.name}<small>{c.count}</small></A>)}</div></section>}
@@ -110,7 +115,7 @@ export function StoreBar() {
   const col = (title: string, list: Count[], key: string) => list.length > 0 && <div><h4>{title}</h4>{list.map((c) => <A key={c.name} to={searchTo({ [key]: c.name })}>{c.name}<small>{c.count}</small></A>)}</div>;
   return <div className="storebar"><div className="wrap">
     <A to="/">Your store</A>
-    <Menu label="New and popular"><A to={searchTo({ sort: 'added' })}>Recently added</A><A to={searchTo({ sort: 'popular' })}>Most downloaded</A><A to={searchTo({ sort: 'rating' })}>Top rated</A><A to={searchTo({ sort: 'release' })}>Newest releases</A><A to={searchTo({ sort: 'size' })}>Largest</A></Menu>
+    <Menu label="New and popular"><A to="/discover">Your discovery queue</A><A to={searchTo({ sort: 'added' })}>Recently added</A><A to={searchTo({ sort: 'popular' })}>Most downloaded</A><A to={searchTo({ sort: 'rating' })}>Top rated</A><A to={searchTo({ sort: 'release' })}>Newest releases</A><A to={searchTo({ sort: 'size' })}>Largest</A></Menu>
     <Menu label="Categories" className="mega">{h && <>{col('Genres', h.genres, 'genres')}{col('Popular tags', h.tags.slice(0, 16), 'tags')}{col('Platforms', h.platforms, 'platform')}</>}</Menu>
     <button className="link" onClick={() => run.do(async () => go(`/game/${(await api<Game>('GET', '/games/random')).id}`))}>Surprise me</button>
     <form role="search" onSubmit={(e) => { e.preventDefault(); submit(); }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
@@ -163,6 +168,7 @@ export function SearchPage() {
     <div className="search-in">
       <div>
         <div className="bar"><span>{count(p.total, 'game')}</span><button className="only-small" onClick={() => setSide(!side)}>{side ? 'Hide filters' : 'Filters'}</button>
+          {me.role !== 'user' && <SaveShelf q={q} />}
           <label>Sort by <select value={q.get('sort') ?? ''} onChange={(e) => put('sort', e.target.value)}>{SORTS.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select></label></div>
         {chips.length > 0 && <div className="chips on">{chips.map(([k, v]) => <button key={k + v} onClick={() => toggle(k)(v)}>{v}<Icon n="close" s={14} /></button>)}<button className="link" onClick={() => go(`/search${q.get('q') ? `?q=${encodeURIComponent(q.get('q')!)}` : ''}`)}>Clear</button></div>}
         <div className="results">{p.games.map((g) => <A key={g.id} to={`/game/${g.id}`} className="res"><Wide g={g} w={184} /><span className="what"><b>{g.title}</b><small>{g.tags.slice(0, 4).join(', ') || g.genres.join(', ')}</small></span><span className="plat">{g.platform}</span><span className="when">{date(g.release_date)}</span><span className="rate">{g.rating != null ? g.rating : ''}</span><span className="num">{bytes(g.size)}</span></A>)}</div>
@@ -184,24 +190,32 @@ export function SearchPage() {
 
 // ---- A listing ----
 
+/** Trailers first, then screenshots, like a store page. */
 function Gallery({ g }: { g: FullGame }) {
   const shots = g.screenshots.length ? g.screenshots : g.art.hero ? [g.art.hero] : [];
+  const items: (Trailer | string)[] = [...g.trailers, ...shots];
   const [i, set] = useState(0);
   const [big, zoom] = useState(false);
+  // Which item is playing, so moving to another stops it in the same render.
+  const [playing, play] = useState(-1);
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => { set(0); }, [g.id]);
+  const n = shots.length, t0 = g.trailers.length;
   useEffect(() => {
     if (!big) return;
-    const k = (e: KeyboardEvent) => { if (e.key === 'ArrowRight') set((x) => (x + 1) % shots.length); if (e.key === 'ArrowLeft') set((x) => (x - 1 + shots.length) % shots.length); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'ArrowRight') set((x) => t0 + ((x - t0 + 1) % n)); if (e.key === 'ArrowLeft') set((x) => t0 + ((x - t0 - 1 + n) % n)); };
     addEventListener('keydown', k); return () => removeEventListener('keydown', k);
-  }, [big, shots.length]);
+  }, [big, n, t0]);
   useEffect(() => { const s = strip.current, c = s?.children[i] as HTMLElement | undefined; if (s && c) s.scrollTo({ left: c.offsetLeft - s.clientWidth / 2 + c.clientWidth / 2, behavior: 'smooth' }); }, [i]);
-  if (!shots.length) return <div className="gallery"><div className="frame"><Wide g={g} w={900} /></div></div>;
-  const s = shots[Math.min(i, shots.length - 1)];
+  if (!items.length) return <div className="gallery"><div className="frame"><Wide g={g} w={900} /></div></div>;
+  const it = items[Math.min(i, items.length - 1)];
   return <div className="gallery">
-    <button className="frame" onClick={() => zoom(true)} aria-label="Enlarge screenshot"><img src={img(s, 900)} alt={`${g.title}, screenshot ${i + 1}`} /></button>
-    {shots.length > 1 && <div className="strip" ref={strip}>{shots.map((x, k) => <button key={x} className={k === i ? 'on' : ''} onClick={() => set(k)} aria-label={`Screenshot ${k + 1}`}><img src={img(x, 160)} alt="" loading="lazy" /></button>)}</div>}
-    {big && <Dialog title={`${i + 1} of ${shots.length}`} wide onClose={() => zoom(false)}><img className="zoom" src={s} alt="" onClick={() => set((i + 1) % shots.length)} /></Dialog>}
+    {typeof it === 'string' ? <button className="frame" onClick={() => zoom(true)} aria-label="Enlarge screenshot"><img src={img(it, 900)} alt={`${g.title}, screenshot ${i - t0 + 1}`} /></button>
+      : playing === i && it.source === 'steam' ? <div className="frame"><Player key={it.play} t={it} /></div> : <TrailerThumb t={it} onPlay={() => play(i)} />}
+    {items.length > 1 && <div className="strip" ref={strip}>{items.map((x, k) => typeof x === 'string'
+      ? <button key={x} className={k === i ? 'on' : ''} onClick={() => set(k)} aria-label={`Screenshot ${k - t0 + 1}`}><img src={img(x, 160)} alt="" loading="lazy" /></button>
+      : <button key={x.play} className={`vid${k === i ? ' on' : ''}`} onClick={() => set(k)} aria-label={`Trailer: ${x.title || k + 1}`}>{x.thumb ? <img src={img(x.thumb, 160)} alt="" loading="lazy" /> : <span className="blank" />}<Icon n="play" s={22} /></button>)}</div>}
+    {big && typeof it === 'string' && <Dialog title={`${i - t0 + 1} of ${n}`} wide onClose={() => zoom(false)}><img className="zoom" src={it} alt="" onClick={() => set(t0 + ((i - t0 + 1) % n))} /></Dialog>}
   </div>;
 }
 
@@ -239,7 +253,7 @@ function FlagDialog({ g, onClose }: { g: FullGame; onClose: () => void }) {
 
 export function GamePage({ id }: { id: string }) {
   const { me } = useApp();
-  const { data: g, error, reload } = useGet<FullGame>(`/games/${id}`);
+  const { data: g, error, reload, set } = useGet<FullGame>(`/games/${id}`);
   const { data: rel } = useGet<Game[]>(`/games/${id}/related`);
   const [dlg, open] = useState<'' | 'flag' | 'delete' | number>('');
   const run = useAction();
@@ -263,6 +277,7 @@ export function GamePage({ id }: { id: string }) {
       <div className="top"><Gallery g={g} /><div className="glance"><Wide g={g} w={460} eager /><p>{g.short_description}</p>
         <dl>{g.rating != null && <div><dt>Rating</dt><dd><b className={g.rating >= 70 ? 'good' : g.rating >= 45 ? 'mid' : 'bad'}>{g.rating}</b> of 100</dd></div>}{facts.filter((f) => f[1]).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}<div><dt>Downloads</dt><dd>{g.downloads.toLocaleString()}</dd></div></dl>
         {g.tags.length > 0 && <><h4>Popular tags for this game</h4><Tags list={g.tags} n={12} /></>}</div></div>
+      <MarkBar g={g} set={(mine) => set({ ...g, mine })} />
       <div className="cols"><div>
         <Get g={g} />
         {g.description && <section><h2 className="sec">About this game</h2><Md text={g.description} /></section>}
@@ -281,13 +296,4 @@ export function GamePage({ id }: { id: string }) {
     {dlg === 'delete' && <Confirm title={`Delete ${g.title}?`} yes="Delete game and files" danger onClose={() => open('')} onYes={async () => { await api('DELETE', `/games/${g.id}`); go('/', true); }}><p>This removes the listing and {bytes(g.size)} of files from the server for good.</p></Confirm>}
     {typeof dlg === 'number' && <Confirm title="Delete this version?" yes="Delete version" danger onClose={() => open('')} onYes={async () => { await api('DELETE', `/versions/${dlg}`); await reload(); }}><p>Its files are removed from the server for good. The listing stays.</p></Confirm>}
   </article>;
-}
-
-/** Everything as a wall of covers. */
-export function ShelfPage() {
-  const [p, set] = useState(1);
-  const [all, put] = useState<Game[]>([]);
-  const { data } = useGet<Page>(`/games?sort=title&per_page=100&page=${p}`);
-  useEffect(() => { if (data) put((a) => { const m = new Map(a.map((g) => [g.id, g])); data.games.forEach((g) => m.set(g.id, g)); return [...m.values()]; }); }, [data]);
-  return <div className="wrap"><h1>Shelf</h1><p className="soft">{data ? count(data.total, 'game') : ''}</p><div className="covers">{all.map((g) => <A key={g.id} to={`/game/${g.id}`} title={g.title}><Cover g={g} /></A>)}</div>{data && all.length < data.total && <p className="center"><button onClick={() => set(p + 1)}>Load more</button></p>}</div>;
 }

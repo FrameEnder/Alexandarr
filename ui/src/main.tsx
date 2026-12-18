@@ -10,7 +10,8 @@ import { A, AppCtx, Empty, Ext, Field, go, Icon, Menu, mover, useRoute } from '.
 import { DualBottom, DualTop, listen, PadBar, screen, send } from './controller';
 import './pad';
 import { AppsPage, TransfersPage, UploadPage } from './move';
-import { GamePage, HomePage, SearchPage, ShelfPage, StoreBar } from './store';
+import { CollectionPage, DiscoverPage, LibraryPage, ShelfView, ShelvesPage } from './library';
+import { GamePage, HomePage, SearchPage, StoreBar } from './store';
 import type { Me, Probe, Saved, ServerInfo, Transfer, UpdateInfo } from './types';
 
 const Mark = ({ s = 34 }: { s?: number }) => <img src="./icon.svg" width={s} height={s} alt="" />;
@@ -74,12 +75,17 @@ function Shell({ me, server, signOut }: { me: Me; server: ServerInfo; signOut: (
   const live = transfers.filter((t) => ['queued', 'scanning', 'running', 'finishing'].includes(t.state));
   const part = live.length ? live.reduce((a, t) => a + t.done, 0) / Math.max(1, live.reduce((a, t) => a + t.size, 0)) : 0;
   const seg = path.split('/').filter(Boolean);
-  const store = ['', 'search', 'game', 'shelf'].includes(seg[0] ?? '');
+  const store = ['', 'search', 'game', 'shelves', 'discover'].includes(seg[0] ?? '');
   const tab = (to: string, n: string, on: boolean, icon: Parameters<typeof Icon>[0]['n'], badge?: number) => <A to={to} aria-current={on ? 'page' : undefined}><Icon n={icon} /><span>{n}</span>{!!badge && <em>{badge}</em>}</A>;
   let page = <Empty title="There's no page here"><p><A to="/">Go to the store</A></p></Empty>;
   if (!seg.length) page = <HomePage />;
   else if (seg[0] === 'search') page = <SearchPage />;
-  else if (seg[0] === 'shelf') page = <ShelfPage />;
+  else if (seg[0] === 'shelf') page = <LibraryPage section="all" />;
+  else if (seg[0] === 'library' && seg[1] === 'collection' && seg[2]) page = <CollectionPage key={seg[2]} id={seg[2]} />;
+  else if (seg[0] === 'library') page = <LibraryPage section={seg[1] ?? 'favorite'} />;
+  else if (seg[0] === 'shelves' && seg[1]) page = <ShelfView key={seg[1]} id={seg[1]} />;
+  else if (seg[0] === 'shelves') page = <ShelvesPage />;
+  else if (seg[0] === 'discover') page = <DiscoverPage />;
   else if (seg[0] === 'game' && seg[2] === 'edit') page = <EditPage key={seg[1]} id={seg[1]} />;
   else if (seg[0] === 'game' && seg[1]) page = <GamePage key={seg[1]} id={seg[1]} />;
   else if (seg[0] === 'upload') page = <UploadPage key={location.hash} />;
@@ -91,7 +97,7 @@ function Shell({ me, server, signOut }: { me: Me; server: ServerInfo; signOut: (
   else if (seg[0] === 'admin' && me.role === 'admin') page = <AdminPage />;
   return <AppCtx.Provider value={{ me, server, transfers, toast, signOut }}>
     <header className="head"><div className="wrap"><A to="/" className="brand"><Mark /><b>{server.name}</b></A>
-      <nav aria-label="Main">{tab('/', 'Store', store && seg[0] !== 'shelf', 'store')}{tab('/shelf', 'Shelf', seg[0] === 'shelf', 'grid')}{tab('/upload', 'Upload', seg[0] === 'upload', 'up')}{tab('/transfers', 'Transfers', seg[0] === 'transfers', 'down', live.length)}{me.role !== 'user' && tab('/moderation', 'Flags', seg[0] === 'moderation', 'flag')}{me.role === 'admin' && tab('/admin', 'Admin', seg[0] === 'admin', 'shield')}</nav>
+      <nav aria-label="Main">{tab('/', 'Store', store, 'store')}{tab('/library', 'Library', seg[0] === 'library' || seg[0] === 'shelf', 'book')}{tab('/upload', 'Upload', seg[0] === 'upload', 'up')}{tab('/transfers', 'Transfers', seg[0] === 'transfers', 'down', live.length)}{me.role !== 'user' && tab('/moderation', 'Flags', seg[0] === 'moderation', 'flag')}{me.role === 'admin' && tab('/admin', 'Admin', seg[0] === 'admin', 'shield')}</nav>
       <Menu label={<><Icon n="user" /><span>{me.username}</span></>} className="right who"><A to="/account">Account{native && ' and settings'}</A>{!native && <A to="/apps">Get the apps</A>}<A to="/api">API reference</A>{native && <button onClick={() => void native!.useServer(null).then(() => location.reload())}>Switch server</button>}<button onClick={signOut}>{native ? 'Disconnect this device' : 'Sign out'}</button></Menu></div>
       {live.length > 0 && <div className="headprog" style={{ width: `${part * 100}%` }} />}</header>
     {update && <p className="note top-note"><span>Version {update.latest} of the app is ready.</span> <A to="/account">Update</A> <button className="link" onClick={() => setUpdate(null)}>Later</button></p>}

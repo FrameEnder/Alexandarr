@@ -4,7 +4,8 @@ use crate::{
     db::now,
     downloads::versions_json,
     error::{AppError, Res, J},
-    meta::{self, names},
+    meta::{self, names, providers::{steam_video_path, youtube_id, Trailer}},
+    recommend,
     App,
 };
 use axum::{
@@ -20,7 +21,7 @@ use std::collections::{BTreeSet, HashMap};
 const COLS: &str = "g.id,g.title,g.platform,g.short_description,g.release_date,g.developer,g.publisher,g.cover,g.hero,g.logo,g.header,g.status,g.meta_state,g.rating,g.created_at,
  (SELECT COALESCE(SUM(size),0) FROM versions WHERE game_id=g.id),(SELECT COUNT(*) FROM downloads WHERE game_id=g.id),(SELECT group_concat(hash) FROM (SELECT hash FROM game_shots WHERE game_id=g.id ORDER BY pos LIMIT 4))";
 
-fn art_url(h: Option<String>) -> Value { h.map_or(Value::Null, |h| json!(format!("/api/v1/art/{h}"))) }
+pub fn art_url(h: Option<String>) -> Value { h.map_or(Value::Null, |h| json!(format!("/api/v1/art/{h}"))) }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
     Ok(json!({"id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "platform": r.get::<_, String>(2)?, "short_description": r.get::<_, String>(3)?, "release_date": r.get::<_, String>(4)?,
@@ -41,7 +42,17 @@ fn add_terms(db: &Connection, games: &mut [Value]) -> Res<()> {
     Ok(())
 }
 
-fn fetch(db: &Connection, tail: &str, args: impl IntoIterator<Item = Sql>) -> Res<Vec<Value>> {
+/// These games, in this order. Missing or hidden ones are skipped.
+pub fn fetch_ids(db: &Connection, ids: &[i64]) -> Res<Vec<Value>> {
+    if ids.is_empty() { return Ok(vec![]); }
+    let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let mut v = fetch(db, &format!("WHERE g.status='active' AND g.id IN ({list})"), [])?;
+    let pos: HashMap<i64, usize> = ids.iter().enumerate().map(|(i, x)| (*x, i)).collect();
+    v.sort_by_key(|g| pos.get(&g["id"].as_i64().unwrap_or(0)).copied().unwrap_or(usize::MAX));
+    Ok(v)
+}
+
+pub fn fetch(db: &Connection, tail: &str, args: impl IntoIterator<Item = Sql>) -> Res<Vec<Value>> {
     let mut v = db.prepare(&format!("SELECT {COLS} FROM games g {tail}"))?.query_map(params_from_iter(args), row)?.collect::<Result<Vec<_>, _>>()?;
     add_terms(db, &mut v)?;
     Ok(v)
@@ -54,6 +65,35 @@ pub fn set_terms(tx: &Transaction, id: i64, kind: &str, v: &[String]) -> Res<()>
     }
     Ok(())
 }
+
+pub fn set_trailers(tx: &Transaction, id: i64, v: &[Trailer]) -> Res<()> {
+    tx.execute("DELETE FROM game_trailers WHERE game_id=?", [id])?;
+    for (i, t) in v.iter().take(12).enumerate() {
+        tx.execute("INSERT INTO game_trailers VALUES(?,?,?,?,?,?)", params![id, i as i64, t.source, t.src, t.title, Some(&t.thumb).filter(|h| !h.is_empty())])?;
+    }
+    Ok(())
+}
+
+fn trailers_raw(db: &Connection, id: i64) -> Res<Vec<Trailer>> {
+    Ok(db.prepare_cached("SELECT source,src,title,thumb FROM game_trailers WHERE game_id=? ORDER BY pos")?
+        .query_map([id], |r| Ok(Trailer { source: r.get(0)?, src: r.get(1)?, title: r.get(2)?, thumb: r.get::<_, Option<String>>(3)?.unwrap_or_default() }))?.collect::<Result<_, _>>()?)
+}
+
+/// Steam trailers play through this server; YouTube ones open on YouTube.
+fn trailers_json(db: &Connection, id: i64) -> Res<Value> {
+    Ok(json!(trailers_raw(db, id)?.into_iter().map(|t| json!({"source": t.source, "src": t.src, "title": t.title, "thumb": art_url(Some(t.thumb).filter(|h| !h.is_empty())),
+        "play": if t.source == "steam" { format!("/api/v1/trailers/steam/{}", t.src) } else { format!("https://www.youtube.com/watch?v={}", t.src) }})).collect::<Vec<_>>()))
+}
+
+/// What this person has done with a game.
+fn mine(db: &Connection, u: &User, id: i64) -> Res<Value> {
+    let marks: Vec<String> = db.prepare_cached("SELECT kind FROM marks WHERE user_id=? AND game_id=?")?.query_map([u.id, id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let cols: Vec<i64> = db.prepare_cached("SELECT c.id FROM collections c JOIN collection_games cg ON cg.collection_id=c.id WHERE c.user_id=? AND cg.game_id=?")?.query_map([u.id, id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let downloaded: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE user_id=? AND game_id=?)", [u.id, id], |r| r.get(0))?;
+    Ok(json!({"favorite": marks.iter().any(|m| m == "favorite"), "played": marks.iter().any(|m| m == "played"), "ignored": marks.iter().any(|m| m == "ignored"), "downloaded": downloaded, "collections": cols}))
+}
+
+pub fn mine_json(db: &Connection, u: &User, id: i64) -> Res<Value> { mine(db, u, id) }
 
 pub fn set_shots(tx: &Transaction, id: i64, v: &[String]) -> Res<()> {
     tx.execute("DELETE FROM game_shots WHERE game_id=?", [id])?;
@@ -69,7 +109,7 @@ pub fn reindex(tx: &Transaction, id: i64) -> Res<()> {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-pub struct ListQ { q: String, tags: String, genres: String, features: String, platform: String, from: String, to: String, sort: String, status: String, meta: String, page: Option<u32>, per_page: Option<u32> }
+pub struct ListQ { pub q: String, tags: String, genres: String, features: String, platform: String, from: String, to: String, sort: String, status: String, meta: String, page: Option<u32>, per_page: Option<u32> }
 
 fn split(s: &str) -> impl Iterator<Item = &str> { s.split(',').map(str::trim).filter(|s| !s.is_empty()) }
 
@@ -179,11 +219,10 @@ pub async fn home(State(app): State<App>, u: User) -> Res<Json<Value>> {
     let recent = fetch(&db, "WHERE g.status='active' ORDER BY g.created_at DESC,g.id DESC LIMIT 12", [])?;
     let popular = fetch(&db, "WHERE g.status='active' AND EXISTS(SELECT 1 FROM downloads WHERE game_id=g.id) ORDER BY (SELECT COUNT(*) FROM downloads WHERE game_id=g.id) DESC,g.id LIMIT 12", [])?;
     let top = fetch(&db, "WHERE g.status='active' AND g.rating IS NOT NULL ORDER BY g.rating DESC,g.id LIMIT 12", [])?;
-    // Games that share tags with what this person has downloaded.
-    let liked = db.prepare("SELECT t.name FROM downloads d JOIN game_terms t ON t.game_id=d.game_id AND t.kind='tag' AND t.pos<8 WHERE d.user_id=? GROUP BY t.name ORDER BY COUNT(*) DESC LIMIT 5")?
-        .query_map([u.id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-    let foryou = fetch(&db, "JOIN (SELECT t.game_id,SUM(p.n*1.0/(t.pos+3)) s FROM game_terms t JOIN (SELECT t.name,COUNT(*) n FROM downloads d JOIN game_terms t ON t.game_id=d.game_id AND t.kind='tag' AND t.pos<8 WHERE d.user_id=?1 GROUP BY t.name) p ON p.name=t.name WHERE t.kind='tag' GROUP BY t.game_id) m ON m.game_id=g.id
-        WHERE g.status='active' AND g.id NOT IN (SELECT game_id FROM downloads WHERE user_id=?1) ORDER BY m.s DESC LIMIT 12", [Sql::from(u.id)])?;
+    let model = recommend::Model::build(&db)?;
+    let (picks, liked) = recommend::recommend(&db, &model, u.id, 12, &Default::default())?;
+    let foryou = recommend::games_for(&db, &picks)?;
+    let shelves = crate::library::shelves_json(&db, &u, 12)?;
     let terms = |kind: &str, n: i64| -> Res<Vec<Value>> {
         Ok(db.prepare("SELECT t.name,COUNT(*) c,(SELECT COALESCE(g2.hero,g2.header,(SELECT hash FROM game_shots WHERE game_id=g2.id LIMIT 1)) FROM game_terms t2 JOIN games g2 ON g2.id=t2.game_id WHERE t2.kind=t.kind AND t2.name=t.name AND g2.status='active' ORDER BY COALESCE(g2.rating,0) DESC LIMIT 1)
             FROM game_terms t JOIN games g ON g.id=t.game_id AND g.status='active' WHERE t.kind=? GROUP BY t.name ORDER BY c DESC,t.name LIMIT ?")?
@@ -192,7 +231,7 @@ pub async fn home(State(app): State<App>, u: User) -> Res<Json<Value>> {
     let platforms = db.prepare("SELECT platform,COUNT(*) c FROM games WHERE status='active' GROUP BY platform ORDER BY c DESC")?
         .query_map([], |r| Ok(json!({"name": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?})))?.collect::<Result<Vec<_>, _>>()?;
     let total: i64 = db.query_row("SELECT COUNT(*) FROM games WHERE status='active'", [], |r| r.get(0))?;
-    Ok(Json(json!({"total": total, "featured": featured, "recent": recent, "popular": popular, "top_rated": top, "for_you": {"because": liked, "games": foryou}, "genres": terms("genre", 16)?, "tags": terms("tag", 24)?, "platforms": platforms})))
+    Ok(Json(json!({"total": total, "featured": featured, "recent": recent, "popular": popular, "top_rated": top, "for_you": {"because": liked, "games": foryou}, "shelves": shelves, "genres": terms("genre", 16)?, "tags": terms("tag", 24)?, "platforms": platforms})))
 }
 
 /// A random game the person hasn't downloaded, for browsing one at a time.
@@ -201,7 +240,7 @@ pub async fn random(State(app): State<App>, u: User) -> Res<Json<Value>> {
     v.into_iter().next().map(Json).ok_or_else(|| AppError::not_found("A game"))
 }
 
-fn visible(db: &Connection, u: &User, id: i64) -> Res<Option<i64>> {
+pub fn visible(db: &Connection, u: &User, id: i64) -> Res<Option<i64>> {
     let r = db.query_row("SELECT status,uploader_id FROM games WHERE id=?", [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))).optional()?;
     match r { Some((s, up)) if s == "active" || u.role == Role::Admin => Ok(up), _ => Err(AppError::not_found("That game")) }
 }
@@ -238,18 +277,24 @@ fn full(app: &App, db: &Connection, u: &User, id: i64) -> Res<Value> {
     g["features"] = json!(all("feature")?);
     g["screenshots"] = json!(db.prepare_cached("SELECT hash FROM game_shots WHERE game_id=? ORDER BY pos")?.query_map([id], |r| Ok(format!("/api/v1/art/{}", r.get::<_, String>(0)?)))?.collect::<Result<Vec<_>, _>>()?);
     g["versions"] = json!(versions_json(db, id)?);
+    g["trailers"] = trailers_json(db, id)?;
+    g["mine"] = mine(db, u, id)?;
     g["can_edit"] = json!(can_edit(app, db, u, id)?);
     if u.role >= Role::Mod { g["open_flags"] = json!(db.query_row("SELECT COUNT(*) FROM flags WHERE game_id=? AND status='open'", [id], |r| r.get::<_, i64>(0))?); }
     Ok(g)
 }
 
-pub async fn get(State(app): State<App>, u: User, Path(id): Path<i64>) -> Res<Json<Value>> { let db = app.db.get(); Ok(Json(full(&app, &db, &u, id)?)) }
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct GetQ { peek: bool }
 
-pub async fn related(State(app): State<App>, u: User, Path(id): Path<i64>) -> Res<Json<Value>> {
+pub async fn get(State(app): State<App>, u: User, Path(id): Path<i64>, Query(q): Query<GetQ>) -> Res<Json<Value>> {
     let db = app.db.get();
-    visible(&db, &u, id)?;
-    let v = fetch(&db, "JOIN (SELECT b.game_id,SUM(CASE b.kind WHEN 'genre' THEN 1.0 ELSE 4.0/(a.pos+b.pos+4) END) s FROM game_terms a JOIN game_terms b ON a.kind=b.kind AND a.name=b.name AND b.game_id<>a.game_id WHERE a.game_id=? AND a.kind IN('tag','genre') GROUP BY b.game_id) m ON m.game_id=g.id WHERE g.status='active' ORDER BY m.s DESC LIMIT 8", [Sql::from(id)])?;
-    Ok(Json(json!(v)))
+    let g = full(&app, &db, &u, id)?;
+    if q.peek { return Ok(Json(g)); }
+    // Opening a page more than once is a small sign of interest, for recommendations.
+    db.execute("INSERT INTO views VALUES(?,?,1,?) ON CONFLICT(user_id,game_id) DO UPDATE SET n=n+(at<excluded.at-1800),at=excluded.at", params![u.id, id, now()])?;
+    Ok(Json(g))
 }
 
 // ---- Editing. Every change keeps the previous state, so anything can be undone. ----
@@ -270,6 +315,7 @@ fn snapshot(db: &Connection, id: i64) -> Res<Value> {
     })?;
     for (k, kind) in LISTS { s[k] = json!(db.prepare_cached("SELECT name FROM game_terms WHERE game_id=? AND kind=? ORDER BY pos")?.query_map(params![id, kind], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?); }
     s["screenshots"] = json!(db.prepare_cached("SELECT hash FROM game_shots WHERE game_id=? ORDER BY pos")?.query_map([id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?);
+    s["trailers"] = json!(trailers_raw(db, id)?);
     Ok(s)
 }
 
@@ -315,6 +361,21 @@ fn apply(tx: &Transaction, id: i64, b: &serde_json::Map<String, Value>, lock: bo
                 let h = match v { Value::Null => None, Value::String(s) => Some(ok(s)?), _ => return Err(AppError::bad(format!("{k} must be an image address or null."))) };
                 tx.execute(&format!("UPDATE games SET {k}=? WHERE id=?"), params![h, id])?;
             }
+        } else if k == "trailers" {
+            let list = v.as_array().filter(|a| a.len() <= 12).ok_or_else(|| AppError::bad("trailers must be a list of at most 12."))?;
+            let mut out = vec![];
+            for t in list {
+                let src = t["src"].as_str().unwrap_or("");
+                let (source, src) = match t["source"].as_str().unwrap_or("youtube") {
+                    "steam" => ("steam", steam_video_path(src).ok_or_else(|| AppError::bad("That isn't a Steam trailer address."))?),
+                    "youtube" => ("youtube", youtube_id(src).ok_or_else(|| AppError::bad("That isn't a YouTube video link."))?),
+                    _ => return Err(AppError::bad("A trailer's source must be steam or youtube.")),
+                };
+                let thumb = t["thumb"].as_str().map(|h| h.rsplit('/').next().unwrap_or("").to_string()).filter(|h| tx.query_row("SELECT 1 FROM art WHERE hash=?", [h], |_| Ok(())).optional().ok().flatten().is_some()).unwrap_or_default();
+                let title: String = t["title"].as_str().unwrap_or("").trim().chars().take(200).collect();
+                out.push(Trailer { source: source.into(), src, title, thumb });
+            }
+            set_trailers(tx, id, &out)?;
         } else if k == "locked" {
             tx.execute("UPDATE games SET locked=? WHERE id=?", params![serde_json::to_string(&strings(v, k)?)?, id])?;
             continue;
@@ -334,9 +395,18 @@ fn apply(tx: &Transaction, id: i64, b: &serde_json::Map<String, Value>, lock: bo
     Ok(changed)
 }
 
-pub async fn patch(State(app): State<App>, u: User, Path(id): Path<i64>, J(b): J<serde_json::Map<String, Value>>) -> Res<Json<Value>> {
+pub async fn patch(State(app): State<App>, u: User, Path(id): Path<i64>, J(mut b): J<serde_json::Map<String, Value>>) -> Res<Json<Value>> {
+    { let db = app.db.get(); must_edit(&app, &db, &u, id)?; }
+    // A YouTube trailer added by hand gets its picture from YouTube first.
+    if let Some(list) = b.get_mut("trailers").and_then(|v| v.as_array_mut()) {
+        let p = app.providers();
+        for t in list.iter_mut().filter(|t| t["source"] == "youtube" && t["thumb"].as_str().is_none_or(|s| s.is_empty())) {
+            if let Some(yid) = t["src"].as_str().and_then(youtube_id) {
+                if let Ok(img) = p.image(&format!("https://i.ytimg.com/vi/{yid}/hqdefault.jpg")).await { if let Ok(h) = art::store(&app, img).await { t["thumb"] = json!(h); } }
+            }
+        }
+    }
     let mut db = app.db.get();
-    must_edit(&app, &db, &u, id)?;
     let tx = db.transaction()?;
     let keys: Vec<&str> = b.keys().map(|k| k.as_str()).collect();
     remember(&tx, &u, id, &format!("Edited {}", keys.join(", ").replace('_', " ")))?;
@@ -347,6 +417,18 @@ pub async fn patch(State(app): State<App>, u: User, Path(id): Path<i64>, J(b): J
     }
     tx.commit()?;
     Ok(Json(full(&app, &db, &u, id)?))
+}
+
+/// Games for a shelf that fills itself from a search. Its rule holds the same fields as /games takes.
+pub fn rule_games(db: &Connection, u: &User, rule: &Value, limit: u32) -> Res<Vec<Value>> {
+    let mut q: ListQ = serde_json::from_value(rule.clone()).unwrap_or_default();
+    q.status.clear();
+    let (w, a, _) = filter(db, u, &q)?;
+    let order = match q.sort.as_str() {
+        "title" => "g.sort_title", "release" => "g.release_date DESC,g.sort_title", "popular" => "(SELECT COUNT(*) FROM downloads WHERE game_id=g.id) DESC,g.created_at DESC",
+        "rating" => "g.rating IS NULL,g.rating DESC,g.sort_title", "random" => "((g.id*7919+(unixepoch()/86400))*104729)%1000", _ => "g.created_at DESC,g.id DESC",
+    };
+    fetch(db, &format!("WHERE {w} ORDER BY {order} LIMIT {limit}"), a)
 }
 
 pub async fn history(State(app): State<App>, u: User, Path(id): Path<i64>) -> Res<Json<Value>> {

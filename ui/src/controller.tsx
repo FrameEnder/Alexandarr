@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { bytes, date, img, native, useGet } from './api';
 import { Cover, Field, Icon, Md, mover, useAction, useApp, useRoute, Wide } from './kit';
 import { focus, focusFirst, forceOn, onPad, onStick, setMode, usePad, usePadMode, type Mode } from './pad';
+import { Player } from './library';
 import type { ClientSettings, FullGame, Game, Home, Page, Transfer } from './types';
 
 export const K = ({ children }: { children: string }) => <kbd className={children.length > 1 ? 'k w' : 'k'}>{children}</kbd>;
@@ -71,14 +72,19 @@ export function DualTop() {
 }
 
 function Showcase({ id, open, body }: { id: number; open: boolean; body: React.RefObject<HTMLDivElement | null> }) {
-  const { data: g } = useGet<FullGame>(`/games/${id}`);
+  // Peek: moving over games on the lower screen isn't the same as looking at them.
+  const { data: g } = useGet<FullGame>(`/games/${id}?peek=true`);
   const { transfers } = useApp();
   const [n, step] = useState(0);
+  const [rest, settle] = useState(false);
+  useEffect(() => { const t = setTimeout(() => settle(true), 1500); return () => clearTimeout(t); }, []);
   useEffect(() => { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; const t = setInterval(() => step((x) => x + 1), 4500); return () => clearInterval(t); }, []);
   if (!g) return <div className="duo"><div className="loading" /></div>;
   const shots = g.screenshots.length ? g.screenshots : [g.art.hero].filter((x): x is string => !!x);
   const back = g.art.hero ?? shots[0] ?? g.art.cover;
   const t = down(transfers, (x) => x.game_id === g.id && x.state !== 'done');
+  // A selected game plays its trailer silently after a moment, like a store.
+  const trailer = g.trailers.find((x) => x.source === 'steam');
   const meta = [g.platform, date(g.release_date), g.developer, g.size ? bytes(g.size) : ''].filter(Boolean);
   return <div className="duo">
     {back && <img className="duo-back" src={img(back, 960)} alt="" />}
@@ -86,14 +92,14 @@ function Showcase({ id, open, body }: { id: number; open: boolean; body: React.R
       <header>{g.art.logo ? <img className="duo-logo" src={img(g.art.logo, 640)} alt={g.title} /> : <h1>{g.title}</h1>}
         <p>{meta.map((m) => <span key={m}>{m}</span>)}{g.rating != null && <b className={g.rating >= 70 ? 'good' : g.rating >= 45 ? 'mid' : 'bad'}>{g.rating}</b>}</p></header>
       {open ? <div className="duo-body" ref={body}><p className="lead">{g.short_description}</p>{g.description && <Md text={g.description} />}{g.requirements && <><h3>System requirements</h3><Md text={g.requirements} /></>}</div>
-        : <div className="duo-row"><div className="duo-shot">{shots.length ? <img key={n % shots.length} src={img(shots[n % shots.length], 960)} alt="" /> : <Wide g={g} w={960} eager />}</div>
+        : <div className="duo-row"><div className="duo-shot">{rest && trailer && !matchMedia('(prefers-reduced-motion: reduce)').matches ? <Player t={trailer} muted /> : shots.length ? <img key={n % shots.length} src={img(shots[n % shots.length], 960)} alt="" /> : <Wide g={g} w={960} eager />}</div>
           <div className="duo-side"><p>{g.short_description}</p><span className="tags">{[...g.genres, ...g.tags].slice(0, 6).map((x) => <i key={x}>{x}</i>)}</span></div></div>}
       {t && <div className="duo-prog"><span>{t.state === 'paused' ? 'Paused' : `Downloading, ${pct(t)}%`}</span><div className="prog"><i style={{ width: `${pct(t)}%` }} /></div></div>}
     </div>
   </div>;
 }
 
-const TABS = [['featured', 'Featured'], ['new', 'New'], ['top', 'Top rated'], ['search', 'Search'], ['downloads', 'Downloads']] as const;
+const TABS = [['featured', 'Featured'], ['foryou', 'For you'], ['new', 'New'], ['favorites', 'Favorites'], ['top', 'Top rated'], ['search', 'Search'], ['downloads', 'Downloads']] as const;
 type Tab = (typeof TABS)[number][0];
 
 export function DualBottom() {
@@ -136,10 +142,10 @@ function Grid({ games, pick, tile, empty }: { games: Game[]; pick: (id: number) 
 
 function DsList({ tab, pick, tile }: { tab: Tab; pick: (id: number) => void; tile: (id: number) => void }) {
   const { data: h } = useGet<Home>(tab === 'featured' ? '/home' : null);
-  const { data: p } = useGet<Page>(tab === 'new' ? '/games?sort=added&per_page=60' : tab === 'top' ? '/games?sort=rating&per_page=60' : null);
+  const { data: p } = useGet<Page | { games: Game[] }>(tab === 'new' ? '/games?sort=added&per_page=60' : tab === 'top' ? '/games?sort=rating&per_page=60' : tab === 'foryou' ? '/recommendations?limit=36' : tab === 'favorites' ? '/library/favorite?per_page=60' : null);
   const games = tab === 'featured' ? (h ? [...new Map([...h.featured, ...h.recent, ...h.popular].map((g) => [g.id, g])).values()] : null) : p?.games;
   if (!games) return <div className="loading" />;
-  return <Grid games={games} pick={pick} tile={tile} empty="The archive is empty. Upload games from the app on a computer or phone." />;
+  return <Grid games={games} pick={pick} tile={tile} empty={tab === 'favorites' ? 'No favorites yet. Open a game on a computer or phone and add it to your favorites.' : 'The archive is empty. Upload games from the app on a computer or phone.'} />;
 }
 
 function DsSearch({ pick, tile }: { pick: (id: number) => void; tile: (id: number) => void }) {

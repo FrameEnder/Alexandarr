@@ -58,8 +58,30 @@ CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE art(hash TEXT PRIMARY KEY, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL) WITHOUT ROWID;
 "#;
 
+/// Each person's own list, collections and what they looked at, curated front-page shelves, and trailers.
+const LIBRARY: &str = r#"
+CREATE TABLE marks(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN('favorite','played','ignored')), at INTEGER NOT NULL, PRIMARY KEY(user_id,game_id,kind)) WITHOUT ROWID;
+CREATE INDEX marks_by_game ON marks(game_id,kind);
+CREATE TABLE collections(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX collections_by_user ON collections(user_id);
+CREATE TABLE collection_games(collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+  game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE, at INTEGER NOT NULL, PRIMARY KEY(collection_id,game_id)) WITHOUT ROWID;
+CREATE INDEX collection_games_by_game ON collection_games(game_id);
+CREATE TABLE views(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(user_id,game_id)) WITHOUT ROWID;
+CREATE TABLE shelves(id INTEGER PRIMARY KEY, title TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', rule TEXT, pos INTEGER NOT NULL,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE shelf_games(shelf_id INTEGER NOT NULL REFERENCES shelves(id) ON DELETE CASCADE, game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL, PRIMARY KEY(shelf_id,game_id)) WITHOUT ROWID;
+CREATE TABLE game_trailers(game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE, pos INTEGER NOT NULL, source TEXT NOT NULL,
+  src TEXT NOT NULL, title TEXT NOT NULL, thumb TEXT, PRIMARY KEY(game_id,pos)) WITHOUT ROWID;
+ALTER TABLE games ADD COLUMN trailers_at INTEGER;
+"#;
+
 /// Schema steps in order. Add new ones to the end; never edit a released one.
-const MIGRATIONS: &[&str] = &[SCHEMA];
+const MIGRATIONS: &[&str] = &[SCHEMA, LIBRARY];
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {

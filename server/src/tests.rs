@@ -53,7 +53,7 @@ async fn every_route_is_documented_and_served() {
     let mut t = start();
     let k = t.user("root", "admin");
     for e in apidoc::API {
-        let p = e.path.replace("{hash}", &"0".repeat(64)).replace("{kind}", "nope").replace("{name}", "nope").replace("{id}", "999").replace("{rev}", "1").replace("{index}", "0");
+        let p = e.path.replace("{hash}", &"0".repeat(64)).replace("{kind}", "nope").replace("{name}", "nope").replace("{id}", "999").replace("{rev}", "1").replace("{index}", "0").replace("{game}", "999").replace("{*path}", "nope/x.m3u8");
         let (s, _, b) = t.raw(e.method, &p, if e.path == "/auth/logout" { "bad" } else { &k }, b"{}".to_vec(), "application/json").await;
         let b = String::from_utf8_lossy(&b);
         assert!(s != 405 && !b.contains("That address"), "{} {} -> {s} {b}", e.method, e.path);
@@ -72,7 +72,7 @@ async fn roles_are_enforced() {
     let (a, m, u) = (t.user("root", "admin"), t.user("mia", "mod"), t.user("sam", "user"));
     let g = t.upload(&u, "Example Quest", &[("game.exe", vec![1; 100])]).await;
     for e in apidoc::API.iter().filter(|e| e.who == "admin" || e.who == "mod") {
-        let p = e.path.replace("{name}", "steam").replace("{id}", "1");
+        let p = e.path.replace("{name}", "steam").replace("{id}", "1").replace("{game}", "1");
         let body: Value = serde_json::from_str(e.body).unwrap_or(json!({}));
         assert_eq!(t.j(e.method, &p, &u, body.clone()).await.0, 403, "user on {} {}", e.method, e.path);
         if e.who == "admin" { assert_eq!(t.j(e.method, &p, &m, body).await.0, 403, "mod on {} {}", e.method, e.path); }
@@ -226,4 +226,113 @@ async fn setup_and_sign_in() {
     }
     for _ in 0..8 { assert_eq!(t.j("POST", "/auth/login", "", json!({"username": "bob", "password": "nope"})).await.0, 401); }
     assert_eq!(t.j("POST", "/auth/login", "", json!({"username": "bob", "password": "longenough"})).await.0, 429);
+}
+
+#[tokio::test]
+async fn library_shelves_trailers_and_recommendations() {
+    let mut t = start();
+    let (a, m, sam, kim) = (t.user("root", "admin"), t.user("mia", "mod"), t.user("sam", "user"), t.user("kim", "user"));
+    let mut ids = vec![];
+    for (name, tags, dev) in [("Crypt Crawler", ["Roguelike", "Dungeon Crawler", "Pixel Graphics"], "Moon Forge"), ("Deep Delve", ["Roguelike", "Dungeon Crawler", "Turn-Based"], "Moon Forge"),
+        ("Rune Runner", ["Roguelike", "Action", "Pixel Graphics"], "Other Studio"), ("Turbo Lap", ["Racing", "Arcade", "Driving"], "Speed Co"), ("Drift King", ["Racing", "Driving", "Simulation"], "Speed Co"),
+        ("Hollow Halls", ["Roguelike", "Metroidvania", "Pixel Graphics"], "Third Team")] {
+        let g = t.upload(&a, name, &[("game.exe", name.as_bytes().repeat(10))]).await;
+        let (s, v) = t.j("PATCH", &format!("/games/{g}"), &a, json!({"tags": tags, "genres": ["Indie"], "developer": dev})).await;
+        assert_eq!(s, 200, "{v}");
+        ids.push(g);
+    }
+    let [crypt, delve, rune, turbo, drift, hollow] = ids[..] else { unreachable!() };
+
+    // Nothing to go on yet: still something to show.
+    let (_, r) = t.j("GET", "/recommendations", &sam, Value::Null).await;
+    assert_eq!(r["games"].as_array().unwrap().len(), 6);
+
+    // Marks, and favorite and not interested replacing each other.
+    let (s, mine) = t.j("PUT", &format!("/games/{crypt}/marks/favorite"), &sam, Value::Null).await;
+    assert_eq!(s, 200);
+    assert_eq!(mine["favorite"], true);
+    assert_eq!(t.j("PUT", &format!("/games/{crypt}/marks/wishlist"), &sam, Value::Null).await.0, 400);
+    t.j("PUT", &format!("/games/{turbo}/marks/favorite"), &sam, Value::Null).await;
+    let (_, mine) = t.j("PUT", &format!("/games/{turbo}/marks/ignored"), &sam, Value::Null).await;
+    assert_eq!((mine["favorite"].clone(), mine["ignored"].clone()), (json!(false), json!(true)));
+
+    let (_, r) = t.j("GET", "/recommendations", &sam, Value::Null).await;
+    let got: Vec<i64> = r["games"].as_array().unwrap().iter().map(|g| g["id"].as_i64().unwrap()).collect();
+    assert!(!got.contains(&crypt) && !got.contains(&turbo), "{got:?}");
+    // Roguelikes first, the racing game last.
+    assert!(got.iter().position(|x| *x == delve) < got.iter().position(|x| *x == drift), "{got:?}");
+    assert!(got.iter().position(|x| *x == rune) < got.iter().position(|x| *x == drift), "{got:?}");
+    assert!(r["games"][0]["reason"]["text"].as_str().unwrap().contains("Crypt Crawler"), "{}", r["games"][0]["reason"]);
+    // Rare traits count for more than ones most games share.
+    assert_eq!(r["taste"][0], "Dungeon Crawler");
+
+    // Someone else who liked Crypt Crawler also liked Hollow Halls, so it rises.
+    t.j("PUT", &format!("/games/{crypt}/marks/played"), &kim, Value::Null).await;
+    t.j("PUT", &format!("/games/{hollow}/marks/favorite"), &kim, Value::Null).await;
+    let (_, r) = t.j("GET", "/recommendations?limit=3", &sam, Value::Null).await;
+    assert_eq!(r["games"].as_array().unwrap().len(), 3);
+    assert!(r["games"].as_array().unwrap().iter().any(|g| g["id"] == hollow), "{r}");
+
+    let (_, rel) = t.j("GET", &format!("/games/{delve}/related"), &sam, Value::Null).await;
+    assert_eq!(rel[0]["id"], crypt, "{rel}");
+
+    // Collections are private to their owner.
+    let (s, c) = t.j("POST", "/collections", &sam, json!({"name": "Dungeon nights", "game_id": delve})).await;
+    assert_eq!(s, 201, "{c}");
+    let cid = c["id"].as_i64().unwrap();
+    assert_eq!(t.j("POST", "/collections", &sam, json!({"name": "dungeon NIGHTS"})).await.0, 409);
+    assert_eq!(t.j("PUT", &format!("/collections/{cid}/games/{rune}"), &sam, Value::Null).await.0, 200);
+    assert_eq!(t.j("GET", &format!("/collections/{cid}"), &kim, Value::Null).await.0, 404);
+    let (_, c) = t.j("GET", &format!("/collections/{cid}"), &sam, Value::Null).await;
+    assert_eq!(c["games"].as_array().unwrap().len(), 2);
+    let (_, g) = t.j("GET", &format!("/games/{rune}"), &sam, Value::Null).await;
+    assert_eq!(g["mine"]["collections"], json!([cid]));
+    assert_eq!(t.j("PATCH", &format!("/collections/{cid}"), &sam, json!({"name": "Crawlers"})).await.1["name"], "Crawlers");
+    let (_, l) = t.j("GET", "/library", &sam, Value::Null).await;
+    assert_eq!(l["counts"], json!({"favorite": 1, "played": 0, "ignored": 1, "downloaded": 0}));
+    assert_eq!(l["collections"][0]["count"], 2);
+    let (_, f) = t.j("GET", "/library/favorite", &sam, Value::Null).await;
+    assert_eq!(f["games"][0]["id"], crypt);
+    assert_eq!(t.j("GET", "/library/wishlist", &sam, Value::Null).await.0, 404);
+    assert_eq!(t.j("DELETE", &format!("/collections/{cid}"), &sam, Value::Null).await.0, 200);
+
+    // Shelves: moderators curate, everyone sees them on the front page.
+    assert_eq!(t.j("POST", "/shelves", &sam, json!({"title": "Nope"})).await.0, 403);
+    let (s, sh) = t.j("POST", "/shelves", &m, json!({"title": "Staff picks", "games": [hollow, delve]})).await;
+    assert_eq!(s, 201, "{sh}");
+    let picks = sh["id"].as_i64().unwrap();
+    assert_eq!(sh["games"][0]["id"], hollow);
+    let (s, sh) = t.j("POST", "/shelves", &m, json!({"title": "Need for speed", "rule": {"tags": "Racing", "sort": "title"}})).await;
+    assert_eq!(s, 201, "{sh}");
+    let speed = sh["id"].as_i64().unwrap();
+    assert_eq!(sh["games"].as_array().unwrap().iter().map(|g| g["id"].as_i64().unwrap()).collect::<Vec<_>>(), vec![drift, turbo]);
+    assert_eq!(t.j("PUT", &format!("/shelves/{speed}/games/{crypt}"), &m, Value::Null).await.0, 400);
+    assert_eq!(t.j("PATCH", &format!("/shelves/{speed}"), &m, json!({"rule": {"status": "any"}})).await.0, 400);
+    t.j("PUT", &format!("/shelves/{picks}/games/{rune}"), &m, Value::Null).await;
+    t.j("POST", "/shelves/order", &m, json!({"ids": [speed, picks]})).await;
+    let (_, h) = t.j("GET", "/home", &sam, Value::Null).await;
+    assert_eq!(h["shelves"][0]["title"], "Need for speed");
+    assert_eq!(h["shelves"][1]["games"].as_array().unwrap().len(), 3);
+    assert!(h["for_you"]["games"].as_array().unwrap().iter().all(|g| g["reason"]["text"].is_string()));
+
+    // Trailers can be set by hand, and bad ones are refused.
+    let (s, g) = t.j("PATCH", &format!("/games/{crypt}"), &a, json!({"trailers": [
+        {"source": "youtube", "src": "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3", "title": "Launch"},
+        {"source": "steam", "src": "https://video.akamai.steamstatic.com/store_trailers/1/2/abc/3/hls_264_master.m3u8?t=9", "title": "Gameplay"}]})).await;
+    assert_eq!(s, 200, "{g}");
+    assert_eq!(g["trailers"][0]["play"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+    assert_eq!(g["trailers"][1]["play"], "/api/v1/trailers/steam/1/2/abc/3/hls_264_master.m3u8");
+    assert!(g["locked"].as_array().unwrap().contains(&json!("trailers")));
+    assert_eq!(t.j("PATCH", &format!("/games/{crypt}"), &a, json!({"trailers": [{"source": "steam", "src": "https://evil.example/x.m3u8"}]})).await.0, 400);
+    assert_eq!(t.j("PATCH", &format!("/games/{crypt}"), &a, json!({"trailers": [{"source": "youtube", "src": "not a video"}]})).await.0, 400);
+    assert_eq!(t.raw("GET", "/trailers/steam/..%2Fetc/passwd", &sam, vec![], "").await.0, 404);
+    // Undo brings the trailers back too.
+    let (_, hist) = t.j("GET", &format!("/games/{crypt}/history"), &a, Value::Null).await;
+    let (_, g) = t.j("POST", &format!("/games/{crypt}/history/{}/restore", hist[0]["id"]), &a, Value::Null).await;
+    assert_eq!(g["trailers"], json!([]));
+
+    // Discovery queue skips what was just looked at.
+    t.j("GET", &format!("/games/{delve}"), &sam, Value::Null).await;
+    let (_, q) = t.j("GET", "/recommendations?queue=true", &sam, Value::Null).await;
+    assert!(q["games"].as_array().unwrap().iter().all(|g| g["id"] != delve), "{q}");
 }

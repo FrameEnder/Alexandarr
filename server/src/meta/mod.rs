@@ -4,7 +4,7 @@ pub mod providers;
 
 use crate::{art, db::now, error::Res, games, App};
 use evidence::Evidence;
-use providers::{ArtOption, Candidate, Details};
+use providers::{ArtOption, Candidate, Details, Trailer};
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashSet;
 
@@ -154,6 +154,11 @@ pub async fn run(app: &App, id: i64) -> Res<()> {
         }
     }
 
+    let trailers = if g.locked.contains("trailers") { None } else {
+        let src = found.iter().find(|d| d.provider == "steam" && !d.trailers.is_empty()).or(found.iter().find(|d| !d.trailers.is_empty())).map(|d| d.trailers.clone()).unwrap_or_default();
+        Some(trailer_art(app, src).await)
+    };
+
     // 6. Save, leaving alone everything a person has edited.
     let first = |f: fn(&Details) -> &String| found.iter().map(f).find(|s| !s.is_empty()).cloned();
     let lists = |f: fn(&Details) -> &Vec<String>, max: usize| { let mut seen = HashSet::new(); found.iter().find(|d| !f(d).is_empty()).map(|d| f(d).iter().filter(|t| seen.insert(t.to_lowercase())).take(max).cloned().collect::<Vec<_>>()) };
@@ -183,12 +188,52 @@ pub async fn run(app: &App, id: i64) -> Res<()> {
         if let Some(v) = v.filter(|_| !locked.contains(key)) { games::set_terms(&tx, id, kind, &v)?; }
     }
     if !shots.is_empty() && !locked.contains("screenshots") { games::set_shots(&tx, id, &shots)?; }
+    if let Some(t) = trailers.filter(|t| !t.is_empty() && !locked.contains("trailers")) { games::set_trailers(&tx, id, &t)?; }
+    tx.execute("UPDATE games SET trailers_at=? WHERE id=?", params![now(), id])?;
     let state = if main.is_some() { "matched" } else { "review" };
     tx.execute("UPDATE games SET meta_state=?, meta_note=?, provider=COALESCE(?,provider), provider_id=COALESCE(?,provider_id), updated_at=? WHERE id=?",
         params![state, if state == "review" && errors == 0 && g.state != "error" { "Found box art but no description. Add an IGDB key for full ROM details.".to_string() } else { note }, main.map(|d| &d.provider), main.map(|d| &d.id), now(), id])?;
     games::reindex(&tx, id)?;
     tx.commit()?;
     Ok(())
+}
+
+/// Keeps each trailer's picture on the server, since pages may only show images from it.
+async fn trailer_art(app: &App, list: Vec<Trailer>) -> Vec<Trailer> {
+    let p = app.providers();
+    futures::future::join_all(list.into_iter().map(|mut t| { let p = &p; async move {
+        t.thumb = match p.image(&t.thumb).await { Ok(b) => art::store(app, b).await.unwrap_or_default(), Err(_) => String::new() };
+        t
+    } })).await
+}
+
+/// Looks up trailers for listings matched before trailers existed, slowly, so the stores aren't hammered.
+pub async fn backfill_trailers(app: App) {
+    let steam_link = regex::Regex::new(r"store\.steampowered\.com/app/(\d+)").unwrap();
+    loop {
+        let todo: Vec<(i64, Option<String>, Option<String>, String, String)> = {
+            let db = app.db.get();
+            let Ok(mut q) = db.prepare("SELECT id,provider,provider_id,links,locked FROM games WHERE trailers_at IS NULL AND meta_state IN('matched','review') ORDER BY id LIMIT 50") else { return };
+            let v = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|r| r.flatten().collect()).unwrap_or_default();
+            v
+        };
+        if todo.is_empty() { return; }
+        for (id, prov, pid, links, locked) in todo {
+            let steam = if prov.as_deref() == Some("steam") { pid.clone() } else { steam_link.captures(&links).map(|c| c[1].to_string()) };
+            let ask = match (&steam, prov.as_deref(), &pid) { (Some(s), _, _) => Some(("steam", s.clone())), (None, Some("igdb"), Some(i)) => Some(("igdb", i.clone())), _ => None };
+            let mut list = vec![];
+            if let Some((p, i)) = ask.filter(|_| !locked.contains("\"trailers\"")) {
+                match app.providers().trailers(p, &i).await { Ok(v) => list = trailer_art(&app, v).await, Err(e) => tracing::debug!("trailers for game {id}: {e:#}") }
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            }
+            let mut db = app.db.get();
+            let Ok(tx) = db.transaction() else { continue };
+            let still: bool = tx.query_row("SELECT trailers_at IS NULL AND locked NOT LIKE '%\"trailers\"%' FROM games WHERE id=?", [id], |r| r.get(0)).unwrap_or(false);
+            if still && !list.is_empty() { let _ = games::set_trailers(&tx, id, &list); }
+            let _ = tx.execute("UPDATE games SET trailers_at=? WHERE id=?", params![now(), id]);
+            let _ = tx.commit();
+        }
+    }
 }
 
 pub fn pretty(p: &str) -> &str { match p { "steam" => "Steam", "gog" => "GOG", "igdb" => "IGDB", "rawg" => "RAWG", "wikipedia" => "Wikipedia", x => x } }
@@ -244,6 +289,18 @@ mod live {
         // A newer game, whose art sits under hashed names.
         let d = p.details("steam", "1145350").await.unwrap();
         assert!(p.image(&d.cover[0]).await.is_ok() && p.image(&d.hero[0]).await.is_ok(), "{:?}", d.cover);
+        // Trailers: a picture, and a playlist whose parts are reachable the way the proxy fetches them.
+        println!("{:#?}", d.trailers);
+        let t = d.trailers.first().expect("Steam listed no trailers");
+        assert!(p.image(&t.thumb).await.is_ok(), "{}", t.thumb);
+        let m = p.steam_video(&t.src, None).await.unwrap().text().await.unwrap();
+        assert!(m.starts_with("#EXTM3U"), "{m}");
+        let child = m.lines().find(|l| !l.starts_with('#') && !l.trim().is_empty()).expect("no variant").trim().replace(providers::STEAM_VIDEO, "");
+        let child = if child.starts_with("http") { child } else { format!("{}/{child}", t.src.rsplit_once('/').unwrap().0) };
+        let r = p.steam_video(&child.split('?').next().unwrap(), None).await.unwrap();
+        assert!(r.status().is_success(), "{child}: {}", r.status());
+        println!("{child}: {}", r.text().await.unwrap().lines().take(8).collect::<Vec<_>>().join(" | "));
+        assert_eq!(p.trailers("steam", "1145350").await.unwrap(), d.trailers);
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const SEG: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'(').remove(b')');
 /// Artwork is only ever fetched from these hosts, so the server can't be sent elsewhere.
-const ART_HOSTS: &[&str] = &["steamstatic.com", "gog-statics.com", "igdb.com", "steamgriddb.com", "rawg.io"];
+const ART_HOSTS: &[&str] = &["steamstatic.com", "gog-statics.com", "igdb.com", "steamgriddb.com", "rawg.io", "ytimg.com"];
 
 #[derive(Default, Clone, Debug, Serialize)]
 pub struct Details {
@@ -20,6 +20,54 @@ pub struct Details {
     /// (label, address)
     pub links: Vec<(String, String)>,
     pub cover: Vec<String>, pub hero: Vec<String>, pub logo: Vec<String>, pub header: Vec<String>, pub shots: Vec<String>,
+    pub trailers: Vec<Trailer>,
+}
+
+/// `source` is steam (src is a path under Steam's trailer store) or youtube (src is the video id).
+#[derive(Default, Clone, Debug, Serialize, serde::Deserialize, PartialEq)]
+pub struct Trailer { pub source: String, pub src: String, pub title: String, #[serde(default)] pub thumb: String }
+
+pub const STEAM_VIDEO: &str = "https://video.akamai.steamstatic.com/store_trailers/";
+
+/// A path inside Steam's trailer store, as the proxy accepts it.
+pub fn steam_video_path(u: &str) -> Option<String> {
+    let p = u.split(['?', '#']).next()?;
+    let p = ["https://video.akamai.steamstatic.com/store_trailers/", "https://video.fastly.steamstatic.com/store_trailers/", "https://video.cloudflare.steamstatic.com/store_trailers/", "https://cdn.akamai.steamstatic.com/steam/apps/"]
+        .iter().find_map(|b| p.strip_prefix(b)).unwrap_or(p);
+    let ok = !p.is_empty() && p.len() < 400 && !p.contains("..") && !p.starts_with('/') && p.chars().all(|c| c.is_ascii_alphanumeric() || "/_.-".contains(c));
+    ok.then(|| p.to_string())
+}
+
+/// A YouTube video id from an address or a bare id.
+pub fn youtube_id(s: &str) -> Option<String> {
+    let s = s.trim();
+    let id = if let Ok(u) = url::Url::parse(s) {
+        let h = u.host_str()?.trim_start_matches("www.").trim_start_matches("m.").to_string();
+        match h.as_str() {
+            "youtu.be" => u.path().trim_start_matches('/').split('/').next()?.to_string(),
+            "youtube.com" | "youtube-nocookie.com" | "music.youtube.com" => u.query_pairs().find(|(k, _)| k == "v").map(|(_, v)| v.to_string())
+                .or_else(|| { let mut p = u.path_segments()?; match p.next()? { "embed" | "shorts" | "live" | "v" => p.next().map(String::from), _ => None } })?,
+            _ => return None,
+        }
+    } else { s.to_string() };
+    (id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then_some(id)
+}
+
+fn steam_movies(v: &Value) -> Vec<Trailer> {
+    let mut list: Vec<&Value> = v.as_array().into_iter().flatten().collect();
+    // Steam marks the trailers it shows first.
+    list.sort_by_key(|m| m["highlight"] != true);
+    list.into_iter().filter_map(|m| {
+        let src = m["hls_h264"].as_str().or(m["mp4"]["480"].as_str()).or(m["mp4"]["max"].as_str()).and_then(steam_video_path)?;
+        Some(Trailer { source: "steam".into(), src, title: st(&m["name"]), thumb: st(&m["thumbnail"]) })
+    }).take(6).collect()
+}
+
+fn igdb_videos(v: &Value) -> Vec<Trailer> {
+    v.as_array().into_iter().flatten().filter_map(|x| {
+        let id = youtube_id(x["video_id"].as_str()?)?;
+        Some(Trailer { source: "youtube".into(), thumb: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"), src: id, title: st(&x["name"]) })
+    }).take(6).collect()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -93,6 +141,25 @@ impl Providers {
         Ok(out)
     }
 
+    /// Only the trailers, for listings matched before trailers were looked up.
+    pub async fn trailers(&self, provider: &str, id: &str) -> Result<Vec<Trailer>> {
+        let n: u64 = id.parse()?;
+        match provider {
+            "steam" => { let v = self.get(format!("https://store.steampowered.com/api/appdetails?appids={n}&filters=movies")).await?; Ok(steam_movies(&v[n.to_string()]["data"]["movies"])) }
+            "igdb" if self.igdb.is_some() => { let v = self.igdb_query(format!("fields videos.video_id,videos.name; where id = {n};")).await?; Ok(igdb_videos(&v[0]["videos"])) }
+            _ => Ok(vec![]),
+        }
+    }
+
+    /// Streams a file from Steam's trailer store. `range` is passed on so players can seek.
+    pub async fn steam_video(&self, path: &str, range: Option<&str>) -> Result<reqwest::Response> {
+        let mut q = self.http.get(format!("{STEAM_VIDEO}{path}")).timeout(Duration::from_secs(900));
+        if let Some(r) = range { q = q.header(reqwest::header::RANGE, r); }
+        let r = q.send().await?;
+        if r.url().host_str().is_none_or(|h| !h.ends_with(".steamstatic.com")) { bail!("the trailer moved to a host that isn't allowed"); }
+        Ok(r)
+    }
+
     pub fn enabled(&self) -> Vec<&'static str> {
         let mut v = vec!["steam", "gog"];
         if self.igdb.is_some() { v.push("igdb"); }
@@ -163,6 +230,7 @@ impl Providers {
         o.requirements = [("minimum", "Minimum"), ("recommended", "Recommended")].iter().map(|(k, n)| (n, html_to_text(d["pc_requirements"][k].as_str().unwrap_or("")))).filter(|s| !s.1.is_empty())
             .map(|(n, t)| format!("## {n}\n\n{}", t.trim_start_matches(&format!("{n}:")).trim())).collect::<Vec<_>>().join("\n\n");
         o.shots = names_of(&d["screenshots"], "path_full");
+        o.trailers = steam_movies(&d["movies"]);
         o.links.push(("Steam store page".into(), format!("https://store.steampowered.com/app/{id}/")));
         let base = "https://shared.akamai.steamstatic.com/store_item_assets/";
         // Newer games keep their art under hashed names that only this call knows.
@@ -262,7 +330,7 @@ impl Providers {
 
     async fn igdb(&self, id: &str) -> Result<Details> {
         let id: u64 = id.parse()?;
-        let v = self.igdb_query(format!("fields name,summary,storyline,first_release_date,genres.name,themes.name,keywords.name,game_modes.name,player_perspectives.name,platforms.name,cover.image_id,artworks.image_id,screenshots.image_id,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,total_rating,url; where id = {id};")).await?;
+        let v = self.igdb_query(format!("fields name,summary,storyline,first_release_date,genres.name,themes.name,keywords.name,game_modes.name,player_perspectives.name,platforms.name,cover.image_id,artworks.image_id,screenshots.image_id,videos.video_id,videos.name,involved_companies.company.name,involved_companies.developer,involved_companies.publisher,total_rating,url; where id = {id};")).await?;
         let g = &v[0];
         if g.is_null() { bail!("IGDB has no game {id}"); }
         let img = |i: &Value, s: &str| i["image_id"].as_str().map(|i| format!("https://images.igdb.com/igdb/image/upload/{s}/{i}.jpg"));
@@ -280,7 +348,7 @@ impl Providers {
             links: g["url"].as_str().map(|u| ("IGDB".to_string(), u.to_string())).into_iter().collect(),
             cover: img(&g["cover"], "t_cover_big_2x").into_iter().collect(),
             hero: g["artworks"].as_array().into_iter().flatten().filter_map(|a| img(a, "t_1080p")).take(6).collect(),
-            shots: g["screenshots"].as_array().into_iter().flatten().filter_map(|a| img(a, "t_1080p")).collect(), ..Default::default()
+            shots: g["screenshots"].as_array().into_iter().flatten().filter_map(|a| img(a, "t_1080p")).collect(), trailers: igdb_videos(&g["videos"]), ..Default::default()
         })
     }
 

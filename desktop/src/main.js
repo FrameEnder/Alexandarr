@@ -131,7 +131,7 @@ ipcMain.handle('call', async (e, fn, args) => {
 // ---- The page. Its /api requests go to the current server, with the key added here and never in the page. ----
 const UI = path.join(__dirname, '..', 'ui');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
-const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const CSP = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 async function serve(req) {
   const u = new URL(req.url);
   if (u.host !== 'ui') return new Response(null, { status: 404 });

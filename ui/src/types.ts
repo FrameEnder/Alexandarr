@@ -5,14 +5,23 @@ export type ArtKind = keyof Art | 'screenshots';
 export interface Game {
   id: number; title: string; platform: string; short_description: string; release_date: string; developer: string; publisher: string;
   genres: string[]; tags: string[]; art: Art; screenshots: string[]; rating: number | null; size: number; downloads: number; status: string; meta_state: string; created_at: number;
+  /** Present on recommendations: why this game was picked. */
+  reason?: { text: string; tags: string[] };
 }
+export interface Trailer { source: 'steam' | 'youtube'; src: string; title: string; thumb: string | null; play: string }
+export interface Mine { favorite: boolean; played: boolean; ignored: boolean; downloaded: boolean; collections: number[] }
+export type MarkKind = 'favorite' | 'played' | 'ignored';
+export interface Collection { id: number; name: string; count: number; updated_at: number; games: Game[] }
+export interface Library { counts: Record<MarkKind | 'downloaded', number>; collections: Collection[] }
+export interface Shelf { id: number; title: string; note: string; rule: Record<string, string> | null; games: Game[] }
 export interface Version { id: number; label: string; kind: 'file' | 'folder'; name: string; size: number; file_count: number; uploader: string | null; created_at: number }
 export interface FullGame extends Game {
   description: string; website: string; requirements: string; links: [string, string][]; features: string[]; locked: string[]; versions: Version[];
   meta_note: string; provider: string | null; provider_id: string | null; uploader: string | null; can_edit: boolean; open_flags?: number; updated_at: number;
+  trailers: Trailer[]; mine: Mine;
 }
 export interface Count { name: string; count: number; art?: string | null }
-export interface Home { total: number; featured: Game[]; recent: Game[]; popular: Game[]; top_rated: Game[]; for_you: { because: string[]; games: Game[] }; genres: Count[]; tags: Count[]; platforms: Count[] }
+export interface Home { total: number; featured: Game[]; recent: Game[]; popular: Game[]; top_rated: Game[]; for_you: { because: string[]; games: Game[] }; shelves: Shelf[]; genres: Count[]; tags: Count[]; platforms: Count[] }
 export interface Page { total: number; page: number; per_page: number; games: Game[]; facets: { tags: Count[]; genres: Count[]; features: Count[]; platforms: Count[] } }
 export interface ServerInfo { name: string; version: string; setup_required: boolean; client_repo: string; edit_policy: string; platforms: string[] }
 

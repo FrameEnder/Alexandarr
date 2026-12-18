@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ago, api, img, preview, useGet } from './api';
 import { A, Cover, Empty, Field, go, Icon, Loading, useAction, useApp, useRoute, Wide } from './kit';
-import type { ArtKind, FullGame } from './types';
+import type { ArtKind, FullGame, Trailer } from './types';
 
 type Draft = Pick<FullGame, 'title' | 'short_description' | 'description' | 'developer' | 'publisher' | 'release_date' | 'website' | 'requirements' | 'platform' | 'genres' | 'tags' | 'features'>;
 const KEYS: (keyof Draft)[] = ['title', 'short_description', 'description', 'developer', 'publisher', 'release_date', 'website', 'requirements', 'platform', 'genres', 'tags', 'features'];
-const NAMES: Record<string, string> = { title: 'Title', short_description: 'Short description', description: 'Description', developer: 'Developer', publisher: 'Publisher', release_date: 'Release date', website: 'Website', requirements: 'System requirements', platform: 'Platform', genres: 'Genres', tags: 'Tags', features: 'Features', cover: 'Cover', hero: 'Background', logo: 'Logo', header: 'Banner', screenshots: 'Screenshots' };
+const NAMES: Record<string, string> = { title: 'Title', short_description: 'Short description', description: 'Description', developer: 'Developer', publisher: 'Publisher', release_date: 'Release date', website: 'Website', requirements: 'System requirements', platform: 'Platform', genres: 'Genres', tags: 'Tags', features: 'Features', cover: 'Cover', hero: 'Background', logo: 'Logo', header: 'Banner', screenshots: 'Screenshots', trailers: 'Trailers' };
 
 function Chips({ value, onChange, label }: { value: string[]; onChange: (v: string[]) => void; label: string }) {
   const [t, set] = useState('');
@@ -55,6 +55,26 @@ function Artwork({ g, set }: { g: FullGame; set: (g: FullGame) => void }) {
   </div>;
 }
 
+function Trailers({ g, set }: { g: FullGame; set: (g: FullGame) => void }) {
+  const [link, setLink] = useState('');
+  const [title, setTitle] = useState('');
+  const run = useAction();
+  const save = (list: Trailer[], msg?: string) => run.do(async () => set(await api('PATCH', `/games/${g.id}`, { trailers: list.map((t) => ({ source: t.source, src: t.src, title: t.title, thumb: t.thumb ?? '' })) })), msg);
+  const move = (i: number, j: number) => { const n = [...g.trailers]; [n[i], n[j]] = [n[j], n[i]]; return save(n); };
+  return <div className="stack">
+    <p className="soft">Steam trailers play right on the listing. YouTube trailers show their picture and open on YouTube. The first one is shown first.</p>
+    {g.trailers.length ? <div className="trailer-list">{g.trailers.map((t, i) => <div key={t.play} className="trow">{t.thumb ? <img src={img(t.thumb, 300)} alt="" /> : <span className="blank" />}
+      <span><b>{t.title || 'Untitled trailer'}</b><small>{t.source === 'steam' ? 'Steam' : 'YouTube'}</small></span>
+      <span className="act"><button disabled={!i || run.busy} onClick={() => move(i, i - 1)} aria-label="Move earlier"><Icon n="left" s={18} /></button><button disabled={i === g.trailers.length - 1 || run.busy} onClick={() => move(i, i + 1)} aria-label="Move later"><Icon n="right" s={18} /></button><button disabled={run.busy} onClick={() => save(g.trailers.filter((_, k) => k !== i), 'Trailer removed')}>Remove</button></span></div>)}</div>
+      : <p>No trailers yet. Refreshing the match finds them on Steam, or on IGDB when an admin has added an IGDB key.</p>}
+    <form className="stack" onSubmit={(e) => { e.preventDefault(); void save([...g.trailers, { source: 'youtube', src: link, title, thumb: null, play: '' }], 'Trailer added').then(() => { setLink(''); setTitle(''); }); }}>
+      <h3>Add a YouTube trailer</h3>
+      <div className="two"><Field label="YouTube link"><input value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" /></Field><Field label="Title"><input value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} placeholder="Launch trailer" /></Field></div>
+      <p><button className="primary" disabled={!link.trim() || run.busy}>Add trailer</button></p>
+    </form>
+  </div>;
+}
+
 interface Cand { provider: string; id: string; title: string; year: string; thumb: string; score: number }
 const PROV: Record<string, string> = { steam: 'Steam', gog: 'GOG', igdb: 'IGDB', rawg: 'RAWG', wikipedia: 'Wikipedia' };
 
@@ -90,11 +110,11 @@ export function EditPage({ id }: { id: string }) {
   const [seen, mark] = useState(0);
   useEffect(() => { mark((n) => n + 1); }, [tab]);
   if (!g) return <Loading error={error} />;
-  const tabs: [string, string][] = [['details', 'Details'], ['artwork', 'Artwork'], ['identify', 'Identify'], ['history', 'History']];
+  const tabs: [string, string][] = [['details', 'Details'], ['artwork', 'Artwork'], ['trailers', 'Trailers'], ['identify', 'Identify'], ['history', 'History']];
   return <div className="wrap edit">
     <nav className="crumbs"><A to={`/game/${g.id}`}>{g.title}</A><span>Edit listing</span></nav>
     <div className="edit-in"><aside><Cover g={g} w={260} /><Wide g={g} w={260} /><A to={`/game/${g.id}`} className="btn">Back to the listing</A></aside>
       <div><div className="tabs main" role="tablist">{tabs.map(([k, n]) => <A key={k} role="tab" aria-selected={k === tab} to={`/game/${g.id}/edit?tab=${k}`}>{n}</A>)}</div>
-        {tab === 'details' && <Details key={seen} g={g} set={set} />}{tab === 'artwork' && <Artwork g={g} set={set} />}{tab === 'identify' && <Identify g={g} />}{tab === 'history' && <History g={g} set={set} />}</div></div>
+        {tab === 'details' && <Details key={seen} g={g} set={set} />}{tab === 'artwork' && <Artwork g={g} set={set} />}{tab === 'trailers' && <Trailers g={g} set={set} />}{tab === 'identify' && <Identify g={g} />}{tab === 'history' && <History g={g} set={set} />}</div></div>
   </div>;
 }
