@@ -77,13 +77,13 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
     // Favorites, recommendations, and a real Steam trailer streamed through the server into the app.
     await wait(1500); await w.waitForSelector('.storebar');
-    const id = (await ask('GET', '/games?per_page=1')).games[0].id;
+    const gid = (await ask('GET', '/games?per_page=1')).games[0].id;
     const movies = await (await fetch('https://store.steampowered.com/api/appdetails?appids=1086940&filters=movies')).json();
     const hls = movies['1086940'].data.movies.map((m) => m.hls_h264).find(Boolean);
     console.log('steam trailer:', hls);
-    const put = await w.evaluate(([p, b]) => window.alexandarr.request('PATCH', p, b, false), [`/api/v1/games/${id}`, JSON.stringify({ trailers: [{ source: 'steam', src: hls, title: 'Steam trailer' }] })]);
+    const put = await w.evaluate(([p, b]) => window.alexandarr.request('PATCH', p, b, false), [`/api/v1/games/${gid}`, JSON.stringify({ trailers: [{ source: 'steam', src: hls, title: 'Steam trailer' }] })]);
     if (put.status !== 200) throw new Error(`Setting a trailer failed: ${put.body}`);
-    await w.evaluate((id) => { location.hash = `/game/${id}`; }, id); await w.waitForSelector('.mine-bar');
+    await w.evaluate((id) => { location.hash = `/game/${id}`; }, gid); await w.waitForSelector('.mine-bar');
     await w.click('.mine-bar >> text=Add to favorites'); await w.waitForSelector('.mine-bar button.on');
     await w.click('.tframe');
     await w.waitForFunction(() => { const v = document.querySelector('.player video'); return (v && v.currentTime > 1) || document.querySelector('.player .note'); }, null, { timeout: 90000 });
