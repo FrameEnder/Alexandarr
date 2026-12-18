@@ -68,7 +68,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     if (!top || !bottom) throw new Error('Both screens did not start');
     await bottom.waitForSelector('.ds-tile'); await wait(800);
-    key('DPAD_RIGHT'); await top.waitForSelector('.duo-in'); await wait(1200);
+    // The lower screen may still be settling, so press again until the upper one follows.
+    for (let i = 0; i < 4 && !(await top.$('.duo-in')); i++) { key('DPAD_RIGHT'); await top.waitForSelector('.duo-in', { timeout: 8000 }).catch(() => {}); }
+    await top.waitForSelector('.duo-in', { timeout: 5000 }); await wait(1200);
     const shown = await top.innerText('.duo header'); console.log('upper screen shows:', shown.split('\n')[0]);
     key('BUTTON_A'); await bottom.waitForSelector('.ds-open'); await top.waitForSelector('.duo-body'); await wait(800);
     await snap('9_upper'); fs.writeFileSync('out/9_lower.png', await bottom.screenshot());
