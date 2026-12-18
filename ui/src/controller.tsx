@@ -164,10 +164,16 @@ function Grid({ games, pick, tile, cur, seen, empty }: GridProps & { games: Game
 }
 
 function DsList({ tab, ...grid }: GridProps & { tab: Tab }) {
-  const { data: h } = useGet<Home>(tab === 'featured' ? '/home' : null);
-  const { data: p } = useGet<Page | { games: Game[] }>(tab === 'new' ? '/games?sort=added&per_page=60' : tab === 'top' ? '/games?sort=rating&per_page=60' : tab === 'foryou' ? '/recommendations?limit=36' : tab === 'favorites' ? '/library/favorite?per_page=60' : null);
+  const home = useGet<Home>(tab === 'featured' ? '/home' : null);
+  const list = useGet<Page | { games: Game[] }>(tab === 'new' ? '/games?sort=added&per_page=60' : tab === 'top' ? '/games?sort=rating&per_page=60' : tab === 'foryou' ? '/recommendations?limit=36' : tab === 'favorites' ? '/library/favorite?per_page=60' : null);
+  const h = home.data, p = list.data;
+  const error = tab === 'featured' ? home.error : list.error;
+  const again = () => void (tab === 'featured' ? home.reload() : list.reload());
+  // A failed load tries again by itself a few times, then says what went wrong.
+  const tries = useRef(0);
+  useEffect(() => { if (!error || tries.current >= 3) return; tries.current++; const t = setTimeout(again, 1500 * tries.current); return () => clearTimeout(t); }, [error]);
   const games = tab === 'featured' ? (h ? [...new Map([...h.featured, ...h.recent, ...h.popular].map((g) => [g.id, g])).values()] : null) : p?.games;
-  if (!games) return <div className="loading" />;
+  if (!games) return error && tries.current >= 3 ? <div className="ds-empty"><p>{error}</p><button onClick={() => { tries.current = 0; again(); }}>Try again</button></div> : <div className="loading" />;
   return <Grid games={games} {...grid} empty={tab === 'favorites' ? 'No favorites yet. Open a game on a computer or phone and add it to your favorites.' : 'The archive is empty. Upload games from the app on a computer or phone.'} />;
 }
 
