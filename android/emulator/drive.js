@@ -80,6 +80,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       for (const p of w.context().pages()) { const r = await p.evaluate(() => window.alexandarr?.screen).catch(() => null); if (r === 'top') top = p; if (r === 'bottom') bottom = p; }
     }
     if (!top || !bottom) throw new Error('Both screens did not start');
+    for (const [n, p] of [['upper', top], ['lower', bottom]]) { p.on('console', (m) => { if (m.type() === 'error') console.error(`${n} screen:`, m.text()); }); p.on('pageerror', (x) => console.error(`${n} screen error:`, x.message)); }
     await bottom.waitForSelector('.ds-tile'); await wait(800);
     // The lower screen may still be settling, so press again until the upper one follows.
     for (let i = 0; i < 4 && !(await top.$('.duo-in')); i++) { key('DPAD_RIGHT'); await top.waitForSelector('.duo-in', { timeout: 8000 }).catch(() => {}); }
@@ -144,5 +145,13 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     if (played.note || played.t <= 2 || !played.h) throw new Error('The trailer did not play in Chrome');
     console.log('Everything worked');
     process.exit(0);
-  } catch (e) { console.error(e); await snap('error').catch(() => {}); process.exit(1); }
+  } catch (e) {
+    console.error(e); await snap('error').catch(() => {});
+    // What each page of the app shows, to see why.
+    for (const v of await d.webViews().catch(() => [])) {
+      const p = await v.page().catch(() => null); if (!p) continue;
+      for (const q of p.context().pages()) console.error('page:', await q.evaluate(() => JSON.stringify({ screen: window.alexandarr?.screen, at: location.href, text: document.body.innerText.slice(0, 300), html: document.body.innerHTML.length })).catch((x) => String(x)));
+    }
+    process.exit(1);
+  }
 })();
