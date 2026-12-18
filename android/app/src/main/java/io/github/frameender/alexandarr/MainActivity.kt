@@ -230,6 +230,9 @@ class MainActivity : Activity() {
         }
     }
 
+    private val saves by lazy { Saves(app.disk) }
+    /** Save folders are only ones this app was given, with write access. */
+    private fun owned(root: String): String { if (contentResolver.persistedUriPermissions.none { it.uri.toString() == root && it.isWritePermission }) throw Fatal("Choose that save folder again."); return root }
     private fun external(u: String) { if (u.startsWith("https://") || u.startsWith("http://")) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
 
     /** Opens a system picker and waits for the choice. Called off the main thread. */
@@ -251,7 +254,7 @@ class MainActivity : Activity() {
     private fun chooseDownloadDir(): Boolean { val u = choose(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) ?: return false; app.config.downloadDir = u.toString(); return true }
     private fun askToNotify() { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) runOnUiThread { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1) } }
 
-    private fun settingsJson() = app.config.run { JSONObject().put("downloadDir", if (downloadDir.isEmpty()) "" else app.disk.label(downloadDir)).put("connections", connections).put("updateRepo", updateRepo).put("autoCheck", autoCheck).put("dual", dual).put("swapScreens", swapScreens).put("fullScreen", fullScreen).put("secondScreen", otherDisplay() != null).put("folders", folders.takeIf { it.isNotEmpty() }?.let { JSONObject(it) } ?: JSONObject.NULL).toString() }
+    private fun settingsJson() = app.config.run { JSONObject().put("downloadDir", if (downloadDir.isEmpty()) "" else app.disk.label(downloadDir)).put("connections", connections).put("updateRepo", updateRepo).put("autoCheck", autoCheck).put("dual", dual).put("swapScreens", swapScreens).put("fullScreen", fullScreen).put("secondScreen", otherDisplay() != null).put("folders", folders.takeIf { it.isNotEmpty() }?.let { JSONObject(it) } ?: JSONObject.NULL).put("saves", saves.takeIf { it.isNotEmpty() }?.let { JSONObject(it) } ?: JSONObject.NULL).put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}").toString() }
     private fun check(): Updater.Release = Updater.latest(app.config.updateRepo).also { release = it }
 
     private fun run(fn: String, a: JSONArray): String? {
@@ -334,6 +337,7 @@ class MainActivity : Activity() {
                 val o = a.getJSONObject(0)
                 if (o.has("connections")) c.connections = o.getInt("connections"); if (o.has("updateRepo")) { c.updateRepo = Updater.parse(o.getString("updateRepo")).url; release = null }; if (o.has("autoCheck")) c.autoCheck = o.getBoolean("autoCheck")
                 if (o.has("folders")) c.folders = o.optJSONObject("folders")?.toString() ?: ""
+                if (o.has("saves")) c.saves = o.optJSONObject("saves")?.toString() ?: ""
                 if (o.has("fullScreen")) { c.fullScreen = o.getBoolean("fullScreen"); runOnUiThread { immersive(window); second?.window?.let { immersive(it) } } }
                 if (o.has("dual") || o.has("swapScreens")) { if (o.has("dual")) c.dual = o.getBoolean("dual"); if (o.has("swapScreens")) c.swapScreens = o.getBoolean("swapScreens"); runOnUiThread { applyDual(force = o.has("swapScreens")) } }
                 return settingsJson()
@@ -342,6 +346,14 @@ class MainActivity : Activity() {
             "checkUpdate" -> { val r = check(); return JSONObject().put("current", BuildConfig.VERSION_NAME).put("latest", r.version).put("available", Updater.newer(r.version, BuildConfig.VERSION_NAME)).put("notes", r.notes).put("page", r.page).toString() }
             "installUpdate" -> Updater.install(this, release ?: check()) { event("progress", it.toString()) }
             "openExternal" -> runOnUiThread { external(a.getString(0)) }
+            "pickSaveFolder" -> {
+                val u = choose(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) ?: return "null"
+                return JSONObject().put("root", u.toString()).put("label", app.disk.label(u.toString())).toString()
+            }
+            "saveFolderHints" -> return "[]"
+            "saveList" -> { val l = a.getJSONArray(0); for (i in 0 until l.length()) owned(l.getJSONObject(i).getString("root")); return saves.list(l).toString() }
+            "saveRead" -> return JSONObject.quote(saves.read(owned(a.getString(0)), a.getString(1)))
+            "saveWrite" -> saves.write(owned(a.getString(0)), a.getString(1), a.getString(2))
             else -> throw Fatal("Not allowed.")
         }
         return null

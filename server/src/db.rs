@@ -102,8 +102,20 @@ CREATE TABLE ra_cache(key TEXT PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT N
 ALTER TABLE users ADD COLUMN ra_user TEXT;
 "#;
 
+const SAVES: &str = r#"
+ALTER TABLE uploads ADD COLUMN reused INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE versions ADD COLUMN reused INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE save_sets(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK(kind IN('game','folder','ludusavi')),
+  game_id INTEGER REFERENCES games(id) ON DELETE SET NULL, name TEXT NOT NULL, head INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE UNIQUE INDEX save_sets_game ON save_sets(user_id,game_id) WHERE kind='game';
+CREATE UNIQUE INDEX save_sets_name ON save_sets(user_id,kind,name COLLATE NOCASE) WHERE kind<>'game';
+CREATE TABLE save_revs(id INTEGER PRIMARY KEY, set_id INTEGER NOT NULL REFERENCES save_sets(id) ON DELETE CASCADE, size INTEGER NOT NULL, files INTEGER NOT NULL,
+  digest TEXT NOT NULL, device TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+CREATE INDEX save_revs_set ON save_revs(set_id,id);
+"#;
+
 /// Schema steps in order. Add new ones to the end; never edit a released one.
-const MIGRATIONS: &[&str] = &[SCHEMA, LIBRARY, CHECKS];
+const MIGRATIONS: &[&str] = &[SCHEMA, LIBRARY, CHECKS, SAVES];
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {

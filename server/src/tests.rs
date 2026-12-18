@@ -402,3 +402,104 @@ async fn verified_dumps_and_retroachievements() {
     assert_eq!(t.j("PUT", "/me/retroachievements", &u, json!({"username": ""})).await.1["username"], Value::Null);
     assert_eq!(t.raw("GET", "/ra/media/../etc/passwd", &u, vec![], "").await.0, 404);
 }
+
+#[tokio::test]
+async fn new_versions_reuse_old_chunks() {
+    let mut t = start();
+    let a = t.user("root", "admin");
+    let c = files::CHUNK as usize;
+    let old: Vec<u8> = (0..c * 2 + 1000).map(|i| (i % 251) as u8).collect();
+    let g = t.upload(&a, "Big Game", &[("big.bin", old.clone())]).await;
+    // The new version changes only the tail.
+    let mut new = old[..c * 2].to_vec();
+    new.extend(b"a patched ending".repeat(100));
+    let (s, u) = t.j("POST", "/uploads", &a, json!({"name": "Big Game v2", "kind": "file", "game_id": g, "files": [{"path": "big.bin", "size": new.len()}]})).await;
+    assert_eq!(s, 201, "{u}");
+    let id = u["id"].as_str().unwrap().to_string();
+    let hashes: Vec<String> = new.chunks(c).map(|p| crate::auth::hex(&files::sha256(p))).collect();
+    let (s, r) = t.j("POST", &format!("/uploads/{id}/reuse"), &a, json!({"files": [hashes]})).await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(r, json!({"chunks": 2, "bytes": c * 2}));
+    let (_, st) = t.j("GET", &format!("/uploads/{id}"), &a, Value::Null).await;
+    assert_eq!(st["have"], json!([[0, 0, 2]]));
+    let tail = &new[c * 2..];
+    let mut body = files::frame_header(0, 2, tail.len() as u32, &files::sha256(tail)).to_vec();
+    body.extend(tail);
+    assert_eq!(t.raw("POST", &format!("/uploads/{id}/chunks"), &a, body, "application/octet-stream").await.0, 200);
+    let (s, d) = t.j("POST", &format!("/uploads/{id}/complete"), &a, Value::Null).await;
+    assert_eq!(s, 200, "{d}");
+    let v = d["version_id"].as_i64().unwrap();
+    let (s, _, got) = t.raw("GET", &format!("/versions/{v}/files/0"), &a, vec![], "").await;
+    assert_eq!(s, 200);
+    assert!(got == new, "the rebuilt file differs");
+    let (_, game) = t.j("GET", &format!("/games/{g}"), &a, Value::Null).await;
+    assert_eq!(game["versions"][0]["reused"], json!(c * 2));
+    let (_, stats) = t.j("GET", "/admin/stats", &a, Value::Null).await;
+    assert_eq!(stats["reused"], json!(c * 2));
+}
+
+#[tokio::test]
+async fn cloud_saves_keep_revisions_and_catch_conflicts() {
+    use base64::Engine;
+    let b64 = |d: &[u8]| base64::engine::general_purpose::STANDARD.encode(d);
+    let mut t = start();
+    let (a, sam) = (t.user("root", "admin"), t.user("sam", "user"));
+    let g = t.upload(&a, "Pocket Comet", &[("Pocket Comet (Europe).gba", vec![7; 64])]).await;
+    let (_, p) = t.j("POST", "/saves/plan", &sam, json!({"games": [g]})).await;
+    assert_eq!(p["games"][g.to_string()]["names"], json!(["Pocket Comet (Europe)"]));
+    assert!(p["games"][g.to_string()]["set"].is_null());
+    let (s, set) = t.j("POST", "/saves", &sam, json!({"kind": "game", "game_id": g})).await;
+    assert_eq!(s, 200, "{set}");
+    let id = set["id"].as_i64().unwrap();
+    assert_eq!((set["title"].as_str(), set["game_id"].as_i64()), (Some("Pocket Comet"), Some(g)));
+    assert_eq!(t.j("POST", "/saves", &sam, json!({"kind": "game", "game_id": g})).await.1["id"], json!(id));
+    let push = |base: Value, data: &[u8], mode: &str| json!({"base": base, "digest": crate::auth::hex(&files::sha256(data)), "device": "Thor", "mode": mode, "files": [{"path": "saves/Pocket Comet (Europe).srm", "data": b64(data)}]});
+    let (s, r1) = t.j("POST", &format!("/saves/{id}/revisions"), &sam, push(Value::Null, b"first", "")).await;
+    assert_eq!(s, 200, "{r1}");
+    let r1 = r1["rev"].as_i64().unwrap();
+    // A second device that never synced can't silently replace it.
+    let (s, e) = t.j("POST", &format!("/saves/{id}/revisions"), &sam, push(Value::Null, b"other", "")).await;
+    assert_eq!((s, e["error"]["code"].as_str()), (409, Some("save_conflict")));
+    // It can keep its copy aside, then take the cloud one.
+    let (s, aside) = t.j("POST", &format!("/saves/{id}/revisions"), &sam, push(Value::Null, b"other", "aside")).await;
+    assert_eq!(s, 200);
+    assert_eq!(aside["set"]["head"], json!(r1));
+    let (s, r2) = t.j("POST", &format!("/saves/{id}/revisions"), &sam, push(json!(r1), b"second", "")).await;
+    assert_eq!(s, 200);
+    let r2 = r2["rev"].as_i64().unwrap();
+    let (_, f) = t.j("GET", &format!("/saves/revisions/{r2}/files"), &sam, Value::Null).await;
+    assert_eq!(f["files"], json!([{"path": "saves/Pocket Comet (Europe).srm", "data": b64(b"second")}]));
+    let (s, h, z) = t.raw("GET", &format!("/saves/revisions/{r2}/zip"), &sam, vec![], "").await;
+    assert_eq!((s, h["content-type"].to_str().unwrap()), (200, "application/zip"));
+    assert_eq!(crate::saves::read_zip(&{ let p = t.dir.join("z.zip"); std::fs::write(&p, z).unwrap(); p }).unwrap(), vec![("saves/Pocket Comet (Europe).srm".to_string(), b"second".to_vec())]);
+    // Bringing back the first one makes a new head with its files.
+    let (s, back) = t.j("POST", &format!("/saves/revisions/{r1}/restore"), &sam, Value::Null).await;
+    assert_eq!(s, 200, "{back}");
+    let r3 = back["rev"].as_i64().unwrap();
+    assert_eq!(back["set"]["digest"], json!(crate::auth::hex(&files::sha256(b"first"))));
+    let (_, f) = t.j("GET", &format!("/saves/revisions/{r3}/files"), &sam, Value::Null).await;
+    assert_eq!(f["files"][0]["data"], json!(b64(b"first")));
+    // Old revisions are pruned; the head stays.
+    let mut base = r3;
+    for i in 0..14 { base = t.j("POST", &format!("/saves/{id}/revisions"), &sam, push(json!(base), format!("save {i}").as_bytes(), "")).await.1["rev"].as_i64().unwrap(); }
+    let (_, full) = t.j("GET", &format!("/saves/{id}"), &sam, Value::Null).await;
+    let list = full["list"].as_array().unwrap();
+    assert_eq!(list.len() as i64, crate::saves::KEEP + 1);
+    assert_eq!(list[0]["id"], json!(base));
+    assert_eq!(list[0]["head"], json!(true));
+    assert_eq!(std::fs::read_dir(t.dir.join("data/saves").join(id.to_string())).unwrap().count() as i64, crate::saves::KEEP + 1);
+    // Paths can't climb out, and other people can't see the set.
+    let bad = json!({"base": base, "digest": "x", "files": [{"path": "../../etc/x", "data": ""}]});
+    assert_eq!(t.j("POST", &format!("/saves/{id}/revisions"), &sam, bad).await.0, 400);
+    assert_eq!(t.j("GET", &format!("/saves/{id}"), &a, Value::Null).await.0, 404);
+    assert_eq!(t.j("GET", &format!("/saves/revisions/{base}/files"), &a, Value::Null).await.0, 404);
+    // Named folder sets are matched by name.
+    let (_, f1) = t.j("POST", "/saves", &sam, json!({"kind": "folder", "name": "PCSX2 memory cards"})).await;
+    let (_, f2) = t.j("POST", "/saves", &sam, json!({"kind": "folder", "name": "pcsx2 MEMORY cards"})).await;
+    assert_eq!(f1["id"], f2["id"]);
+    let (_, p) = t.j("POST", "/saves/plan", &sam, json!({"games": [g]})).await;
+    assert_eq!(p["sets"].as_array().unwrap().len(), 1);
+    assert_eq!(p["games"][g.to_string()]["set"]["head"], json!(base));
+    assert_eq!(t.j("DELETE", &format!("/saves/{id}"), &sam, Value::Null).await.0, 200);
+    assert!(!t.dir.join("data/saves").join(id.to_string()).exists());
+}

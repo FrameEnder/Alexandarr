@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, bytes, count, date, img, native, useGet } from './api';
+import { GameSaves } from './cloud';
 import { Achievements, CheckBadge, startGame } from './retro';
 import { A, Confirm, Cover, Dialog, Empty, Ext, Field, go, Icon, Loading, Menu, mover, searchTo, useAction, useApp, Wide } from './kit';
 import type { Art, Collection, FullGame, Game, MarkKind, Mine, Shelf, Trailer, Transfer } from './types';
@@ -222,6 +223,7 @@ function GameView({ id, reload }: { id: number; reload: () => void }) {
       <div>
         {g.short_description && <section><h2 className="sec">About</h2><p>{g.short_description}</p><p><A to={`/game/${g.id}`}>Store page, trailers and full description</A></p></section>}
         <Achievements g={g} />
+        <GameSaves g={g} />
         {g.screenshots.length > 0 && <section><h2 className="sec">Screenshots</h2><div className="lib-shots">{g.screenshots.slice(0, 6).map((s) => <A key={s} to={`/game/${g.id}`}><img src={img(s, 400)} alt="" loading="lazy" /></A>)}</div></section>}
       </div>
       <aside>

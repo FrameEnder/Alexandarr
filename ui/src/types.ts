@@ -16,7 +16,7 @@ export interface Library { counts: Record<MarkKind | 'downloaded', number>; coll
 export interface Shelf { id: number; title: string; note: string; rule: Record<string, string> | null; games: Game[] }
 /** How a version compares with the No-Intro and Redump lists. */
 export interface Check { state: 'verified' | 'partial' | 'unmatched' | 'unknown' | 'packed' | 'none' | 'pending'; source?: string; name?: string; matched?: number; total?: number }
-export interface Version { id: number; label: string; kind: 'file' | 'folder'; name: string; size: number; file_count: number; uploader: string | null; created_at: number; check?: Check }
+export interface Version { id: number; label: string; kind: 'file' | 'folder'; name: string; size: number; file_count: number; uploader: string | null; created_at: number; check?: Check; /** Bytes copied from earlier versions instead of uploaded. */ reused?: number }
 export interface FullGame extends Game {
   description: string; website: string; requirements: string; links: [string, string][]; features: string[]; locked: string[]; versions: Version[];
   meta_note: string; provider: string | null; provider_id: string | null; uploader: string | null; can_edit: boolean; open_flags?: number; updated_at: number;
@@ -39,7 +39,7 @@ export type PickKind = 'files' | 'folder' | 'each';
 export interface UploadOptions { items: { token: string; path: string }[]; name: string; size: number; title: string; label: string; platform: string; game_id: number | null }
 export interface Saved { id: string; url: string; name: string; username: string; fingerprint: string }
 export interface Probe { url: string; name: string; version: string; fingerprint: string; trusted: boolean; setup_required: boolean }
-export interface ClientSettings { downloadDir: string; connections: number; updateRepo: string; autoCheck: boolean; dual?: boolean; swapScreens?: boolean; secondScreen?: boolean; fullScreen?: boolean; folders?: import('./folders').Folders | null }
+export interface ClientSettings { downloadDir: string; connections: number; updateRepo: string; autoCheck: boolean; dual?: boolean; swapScreens?: boolean; secondScreen?: boolean; fullScreen?: boolean; folders?: import('./folders').Folders | null; saves?: import('./saves').SaveConfig | null; deviceName?: string }
 export interface UpdateInfo { current: string; latest: string; available: boolean; notes: string; page: string }
 
 /** What moves files. The web page, the desktop app and the Android app each provide one. */
@@ -77,5 +77,16 @@ export interface Native extends Mover {
   installUpdate(): Promise<void>;
   onUpdateProgress(cb: (fraction: number) => void): () => void;
   openExternal(url: string): void;
+  // Cloud saves. Folders are read and written only once chosen in the app.
+  pickSaveFolder?(title?: string): Promise<{ root: string; label: string } | null>;
+  /** The suggested folders that exist on this computer. */
+  saveFolderHints?(paths: string[]): Promise<string[]>;
+  /** Desktop: use a suggested folder without the picker. */
+  useSaveFolder?(path: string): Promise<{ root: string; label: string }>;
+  saveList?(roots: { key: string; root: string; match: string | null }[]): Promise<import('./savesync').LocalFile[]>;
+  saveRead?(root: string, rel: string): Promise<string>;
+  saveWrite?(root: string, rel: string, data: string): Promise<void>;
+  /** Desktop: PC game saves through Ludusavi. */
+  ludusavi?(op: 'find' | 'list' | 'backup' | 'restore' | 'done', name?: string, files?: { path: string; data: string }[]): Promise<any>;
 }
 declare global { interface Window { alexandarr?: Native } }

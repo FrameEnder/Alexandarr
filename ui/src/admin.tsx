@@ -3,6 +3,7 @@ import { ago, api, bytes, count, img, native, useGet } from './api';
 import { A, Confirm, Copy, Dialog, Empty, Field, Loading, Menu, useAction, useApp, useRoute } from './kit';
 import { reasonName } from './store';
 import { ControllerSettings } from './controller';
+import { CloudSaves } from './cloud';
 import { DumpsAdmin, FolderSettings, RaAccount } from './retro';
 import type { ClientSettings, Role, UpdateInfo } from './types';
 
@@ -90,7 +91,7 @@ function Overview() {
   if (!s) return <Loading error={error} />;
   const used = s.disk_total - s.disk_free;
   return <div className="stack">
-    <dl className="facts"><div><dt>Games</dt><dd>{s.games}</dd></div><div><dt>Archive size</dt><dd>{bytes(s.bytes)}</dd></div><div><dt>Downloads</dt><dd>{s.downloads}</dd></div><div><dt>Accounts</dt><dd>{s.users}</dd></div></dl>
+    <dl className="facts"><div><dt>Games</dt><dd>{s.games}</dd></div><div><dt>Archive size</dt><dd>{bytes(s.bytes)}</dd></div><div><dt>Downloads</dt><dd>{s.downloads}</dd></div><div><dt>Accounts</dt><dd>{s.users}</dd></div>{s.reused > 0 && <div><dt>Shared between versions</dt><dd>{bytes(s.reused)}</dd></div>}{s.saves > 0 && <div><dt>Cloud saves</dt><dd>{bytes(s.saves)}</dd></div>}</dl>
     {s.disk_total > 0 && <div className="panel"><div className="xt"><b>Disk</b><span>{bytes(s.disk_free)} free of {bytes(s.disk_total)}</span></div><div className="prog"><i style={{ width: `${(used / s.disk_total) * 100}%` }} /></div></div>}
     <ul className="todo">{s.open_flags > 0 && <li><A to="/moderation">{count(s.open_flags, 'open flag')} to review</A></li>}{s.needs_match > 0 && <li><A to="/search?meta=review,unmatched,error">{count(s.needs_match, 'game needs', 'games need')} a match</A></li>}{s.hidden > 0 && <li><A to="/search?status=hidden">{count(s.hidden, 'hidden game')}</A></li>}{s.uploads_in_progress > 0 && <li>{count(s.uploads_in_progress, 'unfinished upload')}</li>}</ul>
     {s.tls ? <div className="panel stack"><h3>Certificate fingerprint</h3><p className="soft">The apps show this when they first connect. If it matches, they are talking to this server and nothing in between.</p><Copy text={s.fingerprint} /></div> : <p className="note warn">This server runs without its own encryption. That is safe only behind a reverse proxy that adds HTTPS.</p>}
@@ -147,6 +148,7 @@ export function AccountPage() {
   return <div className="wrap narrow"><h1>{me.username}</h1><p className="soft">{ROLE.find((r) => r[0] === me.role)![1]} since {new Date(me.created_at * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'long' })}</p>
     <RaAccount />
     {native && <Device />}
+    <CloudSaves />
     <ControllerSettings />
     <h2 className="sec">API keys</h2><p className="soft">A key signs an app or script in as you. Make one per device, so you can revoke one without the others.</p>
     <form className="inline" onSubmit={(e) => { e.preventDefault(); void run.do(async () => { setMade(await api('POST', '/me/keys', { name })); set(''); await reload(); }); }}><input required placeholder="Name, such as Living room PC" aria-label="Key name" value={name} onChange={(e) => set(e.target.value)} /><button className="primary" disabled={run.busy}>Create key</button></form>

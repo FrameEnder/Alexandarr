@@ -260,6 +260,84 @@ pub async fn chunks(State(app): State<App>, u: User, Path(id): Path<String>, bod
     Ok(Json(json!({"stored": done.len(), "bad": bad})))
 }
 
+#[derive(Deserialize)]
+pub struct Reuse { files: Vec<Vec<String>> }
+
+/// The client sends the SHA-256 of every chunk it is about to upload. Chunks that earlier versions of the
+/// same game already hold are copied on the server (shared on disk where the file system allows), so only
+/// what changed crosses the network.
+pub async fn reuse(State(app): State<App>, u: User, Path(id): Path<String>, J(b): J<Reuse>) -> Res<Json<Value>> {
+    owned(&app, &u, &id)?;
+    let (a, i) = (app.clone(), id.clone());
+    let (n, bytes) = tokio::task::spawn_blocking(move || reuse_chunks(&a, &i, &b.files)).await??;
+    Ok(Json(json!({"chunks": n, "bytes": bytes})))
+}
+
+fn reuse_chunks(app: &App, id: &str, want: &[Vec<String>]) -> Res<(u64, u64)> {
+    use std::collections::HashMap;
+    struct Src { root: String, path: String, chunk: u64, len: u64 }
+    let (game, files, have) = {
+        let db = app.db.get();
+        let game: Option<i64> = db.query_row("SELECT game_id FROM uploads WHERE id=?", [id], |r| r.get(0))?;
+        let files: Vec<(String, u64)> = db.prepare("SELECT path,size FROM upload_files WHERE upload_id=? ORDER BY idx")?
+            .query_map([id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?.collect::<Result<_, _>>()?;
+        let have: HashSet<(u32, u32)> = db.prepare("SELECT file,chunk FROM upload_chunks WHERE upload_id=?")?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        (game, files, have)
+    };
+    let Some(game) = game else { return Ok((0, 0)) };
+    if want.len() != files.len() { return Err(AppError::bad("Send one list of chunk hashes for each file.")); }
+    // Every chunk the game's other versions hold, by hash.
+    let mut known: HashMap<[u8; 32], Src> = HashMap::new();
+    {
+        let db = app.db.get();
+        let mut q = db.prepare("SELECT v.root,f.path,f.size,f.hashes FROM version_files f JOIN versions v ON v.id=f.version_id WHERE v.game_id=? AND v.chunk_size=?")?;
+        let mut rows = q.query(params![game, CHUNK as i64])?;
+        while let Some(r) = rows.next()? {
+            let (root, path, size, h): (String, String, i64, Vec<u8>) = (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
+            for (c, x) in h.chunks_exact(32).enumerate() {
+                let Some(len) = chunk_len(size as u64, CHUNK, c as u64) else { break };
+                known.entry(x.try_into().unwrap()).or_insert(Src { root: root.clone(), path: path.clone(), chunk: c as u64, len });
+            }
+        }
+    }
+    if known.is_empty() { return Ok((0, 0)); }
+    let dir = staging(app, id);
+    let (mut n, mut bytes) = (0u64, 0u64);
+    let mut done: Vec<(u32, u32, [u8; 32])> = vec![];
+    for (f, ((path, size), hashes)) in files.iter().zip(want).enumerate() {
+        for (c, hex) in hashes.iter().enumerate() {
+            let Some(len) = chunk_len(*size, CHUNK, c as u64) else { break };
+            if have.contains(&(f as u32, c as u32)) { continue; }
+            let Some(h) = unhex32(hex) else { return Err(AppError::bad("A chunk hash isn't 64 hex digits.")) };
+            let Some(s) = known.get(&h).filter(|s| s.len == len) else { continue };
+            let from = app.cfg.library.join(&s.root).join(&s.path);
+            match copy_range(&from, s.chunk * CHUNK, &dir.join(path), c as u64 * CHUNK, len) {
+                Ok(()) => { done.push((f as u32, c as u32, h)); n += 1; bytes += len; }
+                Err(e) if e.raw_os_error() == Some(libc::ENOSPC) => return Err(AppError::new(StatusCode::INSUFFICIENT_STORAGE, "no_space", "The server ran out of disk space.")),
+                // A missing or damaged earlier file: the client sends this chunk instead.
+                Err(e) => tracing::warn!("couldn't reuse a chunk of {from:?}: {e}"),
+            }
+        }
+    }
+    if !done.is_empty() {
+        let mut db = app.db.get();
+        let tx = db.transaction()?;
+        if tx.query_row("SELECT 1 FROM uploads WHERE id=?", [id], |_| Ok(())).optional()?.is_none() { return Err(AppError::not_found("That upload")); }
+        for (f, c, h) in &done { tx.prepare_cached("INSERT OR REPLACE INTO upload_chunks VALUES(?,?,?,?)")?.execute(params![id, f, c, &h[..]])?; }
+        tx.execute("UPDATE uploads SET received=received+?1, reused=reused+?1, updated_at=?2 WHERE id=?3", params![bytes as i64, now(), id])?;
+        tx.commit()?;
+    }
+    Ok((n, bytes))
+}
+
+fn unhex32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 { return None; }
+    let mut o = [0u8; 32];
+    for (i, b) in o.iter_mut().enumerate() { *b = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?; }
+    Some(o)
+}
+
 pub async fn complete(State(app): State<App>, u: User, Path(id): Path<String>) -> Res<Json<Value>> {
     let up = owned(&app, &u, &id)?;
     recheck(&app, &id).await?;
@@ -277,13 +355,13 @@ fn finish(app: &App, id: &str, up: Up) -> Res<(i64, i64, bool)> {
     struct F { path: String, size: u64, exec: bool, hashes: Vec<u8> }
     let mut files: Vec<F>;
     let dirs: Vec<String>;
-    let (name, title, label, kind, platform, mut game_id, user_id): (String, String, String, String, String, Option<i64>, i64);
+    let (name, title, label, kind, platform, mut game_id, user_id, reused): (String, String, String, String, String, Option<i64>, i64, i64);
     {
         let db = app.db.get();
         let d: String;
-        (name, title, label, kind, platform, game_id, user_id, d) = db.query_row(
-            "SELECT name,title,label,kind,platform,game_id,user_id,dirs FROM uploads WHERE id=?", [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?;
+        (name, title, label, kind, platform, game_id, user_id, d, reused) = db.query_row(
+            "SELECT name,title,label,kind,platform,game_id,user_id,dirs,reused FROM uploads WHERE id=?", [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?;
         dirs = serde_json::from_str(&d)?;
         files = db.prepare("SELECT path,size,exec FROM upload_files WHERE upload_id=? ORDER BY idx")?
             .query_map([id], |r| Ok(F { path: r.get(0)?, size: r.get::<_, i64>(1)? as u64, exec: r.get(2)?, hashes: vec![] }))?.collect::<Result<_, _>>()?;
@@ -329,8 +407,8 @@ fn finish(app: &App, id: &str, up: Up) -> Res<(i64, i64, bool)> {
             let v = crate::meta::names::version_in(&name);
             if v.is_empty() { if fresh { "Original upload".into() } else { name.clone() } } else { v }
         } else { label.clone() };
-        tx.execute("INSERT INTO versions(game_id,label,kind,name,root,size,file_count,chunk_size,dirs,uploader_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            params![g, label, kind, name, root, up.size, up.file_count, CHUNK as i64, serde_json::to_string(&dirs)?, user_id, now()])?;
+        tx.execute("INSERT INTO versions(game_id,label,kind,name,root,size,file_count,chunk_size,dirs,uploader_id,created_at,reused) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![g, label, kind, name, root, up.size, up.file_count, CHUNK as i64, serde_json::to_string(&dirs)?, user_id, now(), reused])?;
         let v = tx.last_insert_rowid();
         {
             let mut q = tx.prepare("INSERT INTO version_files VALUES(?,?,?,?,?,?)")?;

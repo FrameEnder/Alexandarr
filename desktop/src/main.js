@@ -7,6 +7,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const http = require('./net');
 const update = require('./update');
+const saves = require('./saves');
 const { scan, subfolder } = require('./transfers');
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -46,6 +47,14 @@ function startWorker() {
 
 // ---- What the page may ask for ----
 const picks = new Map();
+// Save folders are read and written only once the person has chosen them.
+const ludDir = () => path.join(app.getPath('userData'), 'ludusavi');
+const allow = (root) => { const r = path.resolve(String(root)); cfg.saveRoots = [...new Set([...(cfg.saveRoots ?? []), r])]; save(); return { root: r, label: r }; };
+const allowed = (root) => {
+  const r = path.resolve(String(root));
+  if (!(cfg.saveRoots ?? []).includes(r) && !r.startsWith(ludDir() + path.sep)) throw new Error('Choose that save folder again.');
+  return r;
+};
 let release;
 const api = {
   servers: () => ({ current: cfg.current, list: Object.entries(cfg.servers).map(([id, s]) => ({ id, url: s.url, name: s.name, username: s.username, fingerprint: s.fingerprint })) }),
@@ -94,12 +103,13 @@ const api = {
     const e = await shell.openPath(t.path);
     if (e) throw new Error(e);
   },
-  settings: () => ({ downloadDir: cfg.downloadDir, connections: cfg.connections, updateRepo: cfg.updateRepo, autoCheck: cfg.autoCheck, fullScreen: !!cfg.fullScreen, folders: cfg.folders ?? null }),
+  settings: () => ({ downloadDir: cfg.downloadDir, connections: cfg.connections, updateRepo: cfg.updateRepo, autoCheck: cfg.autoCheck, fullScreen: !!cfg.fullScreen, folders: cfg.folders ?? null, saves: cfg.saves ?? null, deviceName: os.hostname() }),
   async setSettings(s) {
     if (s.connections !== undefined) { cfg.connections = Math.max(1, Math.min(16, Number(s.connections) || 6)); await engine('connections', cfg.connections); }
     if (s.updateRepo !== undefined) { cfg.updateRepo = update.repoUrl(update.parseRepo(s.updateRepo)); release = undefined; }
     if (s.autoCheck !== undefined) cfg.autoCheck = !!s.autoCheck;
     if (s.fullScreen !== undefined) { cfg.fullScreen = !!s.fullScreen; win?.setFullScreen(cfg.fullScreen); }
+    if (s.saves !== undefined) cfg.saves = s.saves && typeof s.saves === 'object' ? JSON.parse(JSON.stringify(s.saves)) : null;
     if (s.folders !== undefined) cfg.folders = s.folders && typeof s.folders === 'object' ? JSON.parse(JSON.stringify(s.folders)) : null;
     save(); return api.settings();
   },
@@ -121,6 +131,23 @@ const api = {
     quitting = true;
     await engine('stop');
     setImmediate(() => autoUpdater.quitAndInstall(false, true));
+  },
+  async pickSaveFolder(title) {
+    const r = await dialog.showOpenDialog(win, { title: String(title || 'Choose a save folder'), properties: ['openDirectory', 'createDirectory', 'showHiddenFiles'] });
+    return r.canceled || !r.filePaths[0] ? null : allow(r.filePaths[0]);
+  },
+  saveFolderHints: (paths) => saves.existing((paths ?? []).map(String)),
+  useSaveFolder(p) { const [r] = saves.existing([String(p)]); if (!r) throw new Error("That folder isn't on this computer."); return allow(r); },
+  saveList: (roots) => saves.list(roots.map((x) => ({ key: String(x.key ?? ''), root: allowed(x.root), match: x.match ? String(x.match) : null }))),
+  saveRead: (root, rel) => saves.read(allowed(root), String(rel)),
+  saveWrite: (root, rel, data) => saves.write(allowed(root), String(rel), String(data)),
+  async ludusavi(op, name, files) {
+    if (op === 'find') return { found: !!(await saves.ludusavi()) };
+    if (op === 'list') return saves.ludusaviGames();
+    if (op === 'backup') return { root: await saves.ludusaviBackup(ludDir(), String(name)) };
+    if (op === 'restore') return saves.ludusaviRestore(ludDir(), String(name), files);
+    if (op === 'done') { await fs.promises.rm(allowed(name), { recursive: true, force: true }); return; }
+    throw new Error('Not allowed.');
   },
   openExternal(u) { if (/^https?:\/\//i.test(u)) return shell.openExternal(u); },
 };
@@ -186,6 +213,7 @@ app.on('web-contents-created', (_e, c) => c.session.setPermissionRequestHandler(
 void app.whenReady().then(() => {
   if (process.platform === 'win32') app.setAppUserModelId('io.github.frameender.alexandarr');
   load();
+  fs.rmSync(ludDir(), { recursive: true, force: true });
   protocol.handle('app', serve);
   startWorker();
   open();

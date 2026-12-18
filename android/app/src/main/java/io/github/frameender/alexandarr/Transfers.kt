@@ -223,7 +223,30 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
             val o = JSONObject(b.j.getJSONObject("opts").toString()).put("name", l.name).put("kind", if (l.folder) "folder" else "file").put("dirs", JSONArray(l.dirs))
                 .put("files", JSONArray(l.files.map { JSONObject().put("path", it.path).put("size", it.size) }))
             st = Net.json(s, "POST", "/uploads", o, 300)
-            b.j.put("upload", st.getString("id")).put("sig", sig); save(b)
+            b.j.put("upload", st.getString("id")).put("sig", sig).put("reused", false); save(b)
+        }
+        // A new version of a game the server has: chunks the old versions hold are copied there instead of sent.
+        if (!b.j.getJSONObject("opts").isNull("game_id") && !b.j.optBoolean("reused")) {
+            val chunk = st!!.getLong("chunk_size")
+            val buf = ByteArray(chunk.toInt())
+            val all = JSONArray()
+            for (f in l.files) {
+                val list = JSONArray()
+                disk.read(f.ref).use { h ->
+                    var at = 0L
+                    while (at < f.size) {
+                        if (run.stop) throw Stopped()
+                        val len = minOf(chunk, f.size - at).toInt()
+                        if (!h.read(at, buf, 0, len)) throw Fatal("${f.path} changed while it was being uploaded.")
+                        list.put(hex(MessageDigest.getInstance("SHA-256").apply { update(buf, 0, len) }.digest()))
+                        at += len
+                    }
+                }
+                all.put(list)
+            }
+            try { Net.json(s, "POST", "/uploads/${b.j.getString("upload")}/reuse", JSONObject().put("files", all), 3600) } catch (e: ApiError) { if (e.status != 404) throw e }
+            b.j.put("reused", true); save(b)
+            st = Net.json(s, "GET", "/uploads/${b.j.getString("upload")}")
         }
         val id = b.j.getString("upload")
         val sizes = LongArray(l.files.size) { l.files[it].size }

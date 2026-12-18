@@ -16,6 +16,7 @@ mod ra;
 mod recommend;
 mod verify;
 mod tls;
+mod saves;
 mod uploads;
 
 use axum::{
@@ -154,6 +155,13 @@ pub fn router(app: App) -> Router {
         .route("/uploads/check", post(uploads::check).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/uploads/{id}", get(uploads::get).delete(uploads::cancel))
         .route("/uploads/{id}/complete", post(uploads::complete))
+        .route("/uploads/{id}/reuse", post(uploads::reuse).layer(DefaultBodyLimit::max(64 << 20)))
+        .route("/saves", get(saves::list).post(saves::create))
+        .route("/saves/plan", post(saves::plan))
+        .route("/saves/{id}", get(saves::get).delete(saves::delete))
+        .route("/saves/revisions/{rev}/files", get(saves::files))
+        .route("/saves/revisions/{rev}/zip", get(saves::zip))
+        .route("/saves/revisions/{rev}/restore", post(saves::restore))
         .route("/versions/{id}", delete(downloads::delete))
         .route("/versions/{id}/manifest", get(downloads::manifest))
         .route("/versions/{id}/verify", post(downloads::verify))
@@ -177,6 +185,7 @@ pub fn router(app: App) -> Router {
         .route("/art/{hash}", get(art::get))
         .route("/trailers/steam/{*path}", get(library::steam_trailer))
         .route("/ra/media/{*path}", get(ra::media_proxy))
+        .route("/saves/{id}/revisions", post(saves::push).layer(DefaultBodyLimit::max(saves::MAX_BYTES * 4 / 3 + (8 << 20))))
         .route("/admin/dumps/lists", post(verify::upload).layer(DefaultBodyLimit::max(200 << 20)))
         .route("/art-preview", get(art::remote));
     let h = |k: &'static str, v: &'static str| SetResponseHeaderLayer::if_not_present(HeaderName::from_static(k), HeaderValue::from_static(v));

@@ -3,7 +3,7 @@ import type { Mover, Picked, Transfer } from './types';
 
 /** Uploads from the browser, using the same chunk protocol as the apps. */
 const REQUEST = 16 << 20, PARALLEL = 4, HEAD = 44;
-interface Job { t: Transfer; files: { f: File; path: string }[]; opts: { title: string; label: string; platform: string; game_id: number | null }; kind: 'file' | 'folder'; name: string; up?: string; run: number; abort?: AbortController }
+interface Job { t: Transfer; files: { f: File; path: string }[]; opts: { title: string; label: string; platform: string; game_id: number | null }; kind: 'file' | 'folder'; name: string; up?: string; reused?: boolean; run: number; abort?: AbortController }
 
 const picked = new Map<string, { files: { f: File; path: string }[]; name: string; kind: 'file' | 'folder' }>();
 const jobs: Job[] = [];
@@ -45,6 +45,24 @@ async function send(j: Job) {
       j.up = r.id;
       // Cancelled while the server was creating it.
       if (!jobs.includes(j)) { void api('DELETE', `/uploads/${j.up}`).catch(() => {}); return; }
+    }
+    // A new version of a game the server has: chunks the old versions hold are copied there instead of sent.
+    if (j.opts.game_id && !j.reused && crypto.subtle) {
+      const { chunk_size: size } = await api('GET', `/uploads/${j.up}`);
+      j.t.state = 'scanning'; emit();
+      const files: string[][] = [];
+      for (const { f } of j.files) {
+        const l: string[] = [];
+        for (let at = 0; at < f.size; at += size) {
+          if (!live()) return;
+          const h = new Uint8Array(await crypto.subtle.digest('SHA-256', await f.slice(at, at + size).arrayBuffer()));
+          l.push(Array.from(h, (b) => b.toString(16).padStart(2, '0')).join(''));
+        }
+        files.push(l);
+      }
+      await api('POST', `/uploads/${j.up}/reuse`, { files });
+      j.reused = true;
+      j.t.state = 'running'; emit();
     }
     for (let round = 0; round < 5 && live(); round++) {
       const s = await api('GET', `/uploads/${j.up}`);

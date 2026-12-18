@@ -40,6 +40,10 @@ interface Disk {
     /** Moves a file into another folder under a free name based on name. */
     fun moveTo(ref: String, from: String, to: String, name: String): String
     fun label(ref: String): String
+    /** Files under a folder, down to `depth` levels, with paths relative to it. Empty when there are none. */
+    fun tree(folder: String, depth: Int): List<Item>
+    /** Replaces a file's contents. */
+    fun overwrite(ref: String, data: ByteArray)
     class Handle(val channel: FileChannel, private val close: Closeable) : Closeable {
         fun read(at: Long, buf: ByteArray, off: Int, len: Int): Boolean { val b = ByteBuffer.wrap(buf, off, len); var p = at; while (b.hasRemaining()) { val n = channel.read(b, p); if (n <= 0) return false; p += n }; return true }
         fun write(at: Long, buf: ByteArray, len: Int) { val b = ByteBuffer.wrap(buf, 0, len); var p = at; while (b.hasRemaining()) p += channel.write(b, p) }
@@ -125,6 +129,19 @@ class SafDisk(private val c: Context) : Disk {
     }
     override fun label(ref: String): String = runCatching { DocumentsContract.getDocumentId(root(Uri.parse(ref))).substringAfter(':').ifEmpty { "Storage" } }.getOrDefault(ref)
 
+    override fun tree(folder: String, depth: Int): List<Item> {
+        val out = ArrayList<Item>()
+        fun walk(d: Uri, rel: String, left: Int) {
+            for (x in list(d).sortedBy { it.name }) {
+                val p = if (rel.isEmpty()) x.name else "$rel/${x.name}"
+                if (x.dir) { if (left > 0) walk(x.uri, p, left - 1) } else out += Item(p, x.size.coerceAtLeast(0), x.modified, x.uri.toString())
+            }
+        }
+        walk(root(Uri.parse(folder)), "", depth)
+        return out
+    }
+    override fun overwrite(ref: String, data: ByteArray) { (r.openOutputStream(Uri.parse(ref), "wt") ?: throw java.io.FileNotFoundException(ref)).use { it.write(data) } }
+
     companion object { const val PART = ".alxpart" }
 }
 
@@ -146,4 +163,9 @@ class FileDisk : Disk {
     override fun ensure(parent: String, rel: String) = segments(rel).fold(File(parent)) { d, s -> File(d, s) }.also { it.mkdirs() }.path
     override fun moveTo(ref: String, from: String, to: String, name: String) = File(to, freeName(File(to).list()!!.toSet(), name)).also { File(ref).renameTo(it) }.path
     override fun label(ref: String) = ref
+    override fun tree(folder: String, depth: Int): List<Item> {
+        val f = File(folder)
+        return f.walkTopDown().maxDepth(depth + 1).filter { it.isFile }.map { Item(it.relativeTo(f).invariantSeparatorsPath, it.length(), it.lastModified(), it.path) }.sortedBy { it.path }.toList()
+    }
+    override fun overwrite(ref: String, data: ByteArray) = File(ref).writeBytes(data)
 }

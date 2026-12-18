@@ -93,6 +93,20 @@ With a RetroAchievements web API key under **Admin, Settings**, games show their
 
 In the apps, **Account, This device, Folders by platform** sorts downloads into a folder per platform: ES-DE, EmuDeck and RetroDECK names (gba, snes, psx), Batocera, Knulli and ROCKNIX names, full platform names, or your own. A game that is a single file goes straight into its platform folder, as front ends expect, so pointing ES-DE at the download folder is all it takes.
 
+## Cloud saves
+
+The desktop and Android apps keep game saves on the server and bring them back on your other devices. Set it up under **Account → Cloud saves** on each device:
+
+- **Folders with a save for each game**: RetroArch's saves folder (also what ES-DE, EmuDeck and Batocera use), its states folder, or any folder where saves are named after the game file. A save is matched to a game you downloaded by that game's file name, so `Pocket Comet (Europe).srm` belongs to `Pocket Comet (Europe).gba`. The desktop app suggests the usual places, Flatpak ones included; Android asks you to pick the folder once.
+- **Whole folders**: for emulators that keep saves their own way (PCSX2, DuckStation, Dolphin, PPSSPP, RPCS3 and others). Each folder is one named set, and devices using the same name share it.
+- **PC games through Ludusavi** (desktop): Ludusavi knows where thousands of PC games keep saves, including Steam games on Bazzite and SteamOS. Install it from Flathub or its website.
+
+The apps sync when they start, every 10 minutes and when they come back to the front, or when you press Sync now. If two devices both changed a save since they last synced, the game's library page asks which to keep. The copy that isn't chosen is still kept on the server. The last 10 saves of each set are kept and any of them can be brought back. On the web page you can add save files to a game, and download any save as a ZIP. Saves go up to 128 MB per set and are stored in the data volume under `saves/`.
+
+### Version-to-version savings
+
+When you upload a new version of a game that's already in the archive, the app first sends a checksum of each 8 MB piece. Pieces the earlier versions already hold are copied on the server instead of sent again, so a patch only uploads what changed. On Btrfs (UGREEN NAS volumes) and XFS the copy shares the same blocks on disk, so the unchanged parts take no extra space. Each version shows how much it shares, and the admin overview shows the total.
+
 ## Security and transfers
 
 - HTTPS from the first start. The apps remember the server's certificate and refuse any other.

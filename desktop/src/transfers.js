@@ -258,7 +258,28 @@ class Engine extends EventEmitter {
     if (j.upload) st = await call(server, 'GET', `/uploads/${j.upload}`, undefined, { signal, timeout: 600000 }).catch((e) => { if (e.status === 404) return null; throw e; });
     if (!st) {
       st = await call(server, 'POST', '/uploads', { name: s.name, kind: s.kind, ...j.opts, files: s.files.map(({ path: p, size, exec }) => ({ path: p, size, exec })), dirs: s.dirs }); // not abortable, so a cancel always knows which upload to remove
-      j.upload = st.id; j.sig = sig; this.save(j);
+      j.upload = st.id; j.sig = sig; j.reused = false; this.save(j);
+    }
+    // A new version of a game the server has: chunks the old versions hold are copied there instead of sent.
+    if (j.opts.game_id && !j.reused) {
+      j.state = 'scanning'; this.changed(true);
+      const hashes = [];
+      for (const f of s.files) {
+        const list = [], h = await fsp.open(f.from ?? path.join(s.root, f.path), 'r'), buf = Buffer.allocUnsafe(st.chunk_size);
+        try {
+          for (let at = 0; at < f.size; at += st.chunk_size) {
+            if (signal.aborted) return;
+            const len = Math.min(st.chunk_size, f.size - at);
+            let got = 0;
+            while (got < len) { const r = await h.read(buf, got, len - got, at + got); if (!r.bytesRead) break; got += r.bytesRead; }
+            list.push(sha(buf.subarray(0, got)).toString('hex'));
+          }
+        } finally { await h.close(); }
+        hashes.push(list);
+      }
+      await call(server, 'POST', `/uploads/${j.upload}/reuse`, { files: hashes }, { signal, timeout: 3600000 }).catch((e) => { if (e.status !== 404) throw e; });
+      j.reused = true; this.save(j);
+      st = await call(server, 'GET', `/uploads/${j.upload}`, undefined, { signal });
     }
     for (let round = 0; ; round++) {
       const have = new Set();

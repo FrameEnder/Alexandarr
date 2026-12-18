@@ -10,7 +10,7 @@
   const on = (ch) => (f) => { subs[ch].add(f); return () => subs[ch].delete(f); };
   const api = { platform: 'android', version: n.version(), onTransfers: on('transfers'), onUpdateProgress: on('progress'), openExternal: (u) => void call('openExternal', u),
     screen: n.screen(), dualSend: (m) => n.dual(String(m)), onDual: on('dual') };
-  for (const f of ['request', 'servers', 'probe', 'connect', 'useServer', 'forgetServer', 'pick', 'startUploads', 'startDownload', 'transfers', 'transferAction', 'settings', 'setSettings', 'pickDownloadDir', 'checkUpdate', 'installUpdate']) api[f] = (...a) => call(f, ...a);
+  for (const f of ['request', 'servers', 'probe', 'connect', 'useServer', 'forgetServer', 'pick', 'startUploads', 'startDownload', 'transfers', 'transferAction', 'settings', 'setSettings', 'pickDownloadDir', 'checkUpdate', 'installUpdate', 'pickSaveFolder', 'saveFolderHints', 'saveList', 'saveRead', 'saveWrite']) api[f] = (...a) => call(f, ...a);
   window.alexandarr = api;
   if (n.insetTop) document.documentElement.style.setProperty('--inset-top', `${n.insetTop()}px`);
 })();

@@ -68,6 +68,22 @@ class EngineTest {
         assertEquals(0, File(dir, "out2").list()!!.size)
     }
 
+    @Test fun newVersionOnlySendsWhatChanged() {
+        val src = File(dir, "Patch Quest").apply { mkdirs() }
+        File(src, "data.pak").writeBytes(Random.nextBytes(40_000_000))
+        File(src, "run.txt").writeText("v1")
+        val e = engine("v1")
+        e.upload("s", src.path, src.name, 0, "", JSONObject())
+        val first = settle(e)
+        File(src, "run.txt").writeText("v2, patched")
+        val f = engine("v2")
+        f.upload("s", src.path, src.name, 0, "", JSONObject().put("label", "Patch").put("game_id", first.getLong("game_id")))
+        val up = settle(f)
+        val versions = Net.json(server, "GET", "/games/${first.getLong("game_id")}").getJSONArray("versions")
+        val v = (0 until versions.length()).map { versions.getJSONObject(it) }.first { it.getLong("id") == up.getLong("version_id") }
+        assertTrue("reused ${v.getLong("reused")}", v.getLong("reused") >= 40_000_000)
+    }
+
     @Test fun batchKeepsItsOrderAndCancelsAsOne() {
         val d = File(dir, "roms").apply { mkdir() }
         fun rom(n: String, size: Int) = File(d, n).apply { writeBytes(Random.nextBytes(size)) }.path

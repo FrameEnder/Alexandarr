@@ -152,6 +152,18 @@ test('a different certificate is refused before the key is sent', async () => {
   await assert.rejects(call(bad, 'GET', '/me'), { code: 'PIN' });
 });
 
+test('a new version only sends what changed', async () => {
+  const e = engine('v2');
+  const first = await settle(e, e.upload({ server: 's', source, title: '' }));
+  fs.writeFileSync(path.join(source, 'run.sh'), '#!/bin/sh\necho patched\n', { mode: 0o755 });
+  const up = await settle(e, e.upload({ server: 's', source, title: '', label: 'Patch 2', game_id: first.game_id }));
+  assert.equal(up.game_id, first.game_id);
+  const g = await call(server, 'GET', `/games/${first.game_id}`);
+  const v = g.versions.find((x) => x.id === up.version_id);
+  assert.ok(v.reused >= 88e6, `only ${v.reused} bytes were reused`);
+  const down = await settle(e, e.download({ server: 's', version_id: up.version_id, game_id: up.game_id, title: 'Test Quest', target: path.join(dir, 'out-v2') }));
+  assert.deepEqual(tree(down.path), tree(source));
+});
 test('unsafe paths from a server are refused', () => {
   for (const p of ['../x', '/etc/passwd', 'a/../../x', '', 'a//b', '..\\x']) assert.throws(() => safePath('/tmp/root', p), p);
   assert.equal(safePath('/tmp/root', 'a/b.txt'), path.resolve('/tmp/root/a/b.txt'));

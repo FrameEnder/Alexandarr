@@ -42,6 +42,9 @@ class Config(c: Context) {
         set(v) = p.edit().putBoolean("swapScreens", v).apply()
     /** Hide the status and navigation bars, so the app fills the screen. A swipe from the edge shows them for a moment. */
     /** Folders by platform, as the page sets them: a preset, the folder for each platform, and whether single files go in directly. */
+    var saves: String
+        get() = p.getString("saves", "") ?: ""
+        set(v) = p.edit().putString("saves", v).apply()
     var folders: String
         get() = p.getString("folders", "") ?: ""
         set(v) = p.edit().putString("folders", v).apply()

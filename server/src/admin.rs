@@ -183,7 +183,8 @@ pub async fn stats(State(app): State<App>, u: User) -> Res<Json<Value>> {
     let db = app.db.get();
     let n = |q: &str| db.query_row(q, [], |r| r.get::<_, i64>(0));
     Ok(Json(json!({"version": env!("CARGO_PKG_VERSION"), "games": n("SELECT COUNT(*) FROM games")?, "hidden": n("SELECT COUNT(*) FROM games WHERE status='hidden'")?, "users": n("SELECT COUNT(*) FROM users")?,
-        "bytes": n("SELECT COALESCE(SUM(size),0) FROM versions")?, "downloads": n("SELECT COUNT(*) FROM downloads")?, "uploads_in_progress": n("SELECT COUNT(*) FROM uploads")?, "open_flags": n("SELECT COUNT(*) FROM flags WHERE status='open'")?,
+        "bytes": n("SELECT COALESCE(SUM(size),0) FROM versions")?, "reused": n("SELECT COALESCE(SUM(reused),0) FROM versions")?,
+        "saves": n("SELECT COALESCE(SUM(size),0) FROM save_revs")?, "downloads": n("SELECT COUNT(*) FROM downloads")?, "uploads_in_progress": n("SELECT COUNT(*) FROM uploads")?, "open_flags": n("SELECT COUNT(*) FROM flags WHERE status='open'")?,
         "needs_match": n("SELECT COUNT(*) FROM games WHERE meta_state IN('review','unmatched','error')")?, "disk_free": disk.map(|d| d.0), "disk_total": disk.map(|d| d.1), "tls": app.cfg.tls, "fingerprint": app.fingerprint})))
 }
 

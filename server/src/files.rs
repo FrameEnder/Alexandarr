@@ -82,6 +82,39 @@ pub fn write_at(path: &Path, off: u64, data: &[u8]) -> io::Result<()> {
     f.write_all_at(data, off)
 }
 
+/// Copies len bytes between files. On Btrfs and XFS the kernel shares the blocks instead of copying them.
+pub fn copy_range(src: &Path, src_off: u64, dst: &Path, dst_off: u64, len: u64) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let from = File::open(src)?;
+    let open = || std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dst);
+    let to = match open() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => { std::fs::create_dir_all(dst.parent().unwrap())?; open()? }
+        r => r?,
+    };
+    let (mut a, mut b, mut left) = (src_off as i64, dst_off as i64, len);
+    while left > 0 {
+        let n = unsafe { libc::copy_file_range(from.as_raw_fd(), &mut a, to.as_raw_fd(), &mut b, left as usize, 0) };
+        if n > 0 { left -= n as u64; continue; }
+        if n == 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the source file is shorter than expected")); }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            // Different file systems, or a kernel or file system without it: copy by hand.
+            Some(libc::EXDEV | libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL) => {
+                let mut buf = vec![0u8; left.min(1 << 20) as usize];
+                while left > 0 {
+                    let n = left.min(buf.len() as u64) as usize;
+                    from.read_exact_at(&mut buf[..n], a as u64)?;
+                    to.write_all_at(&buf[..n], b as u64)?;
+                    a += n as i64; b += n as i64; left -= n as u64;
+                }
+            }
+            Some(libc::EINTR) => {}
+            _ => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 pub fn sha256(b: &[u8]) -> [u8; 32] {
     ring::digest::digest(&ring::digest::SHA256, b).as_ref().try_into().unwrap()
 }

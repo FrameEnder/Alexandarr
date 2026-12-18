@@ -235,9 +235,9 @@ pub async fn delete(State(app): State<App>, u: User, Path(id): Path<i64>) -> Res
 
 pub fn versions_json(db: &rusqlite::Connection, game: i64) -> Res<Vec<Value>> {
     let names: HashMap<i64, String> = db.prepare("SELECT id,username FROM users")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-    let v = db.prepare_cached("SELECT id,label,kind,name,size,file_count,uploader_id,created_at FROM versions WHERE game_id=? ORDER BY created_at DESC,id DESC")?
+    let v = db.prepare_cached("SELECT id,label,kind,name,size,file_count,uploader_id,created_at,reused FROM versions WHERE game_id=? ORDER BY created_at DESC,id DESC")?
         .query_map([game], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "label": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)?, "name": r.get::<_, String>(3)?, "size": r.get::<_, i64>(4)?,
-            "file_count": r.get::<_, i64>(5)?, "uploader": r.get::<_, Option<i64>>(6)?.and_then(|i| names.get(&i)), "created_at": r.get::<_, i64>(7)?})))?.collect::<Result<Vec<_>, _>>()?;
+            "file_count": r.get::<_, i64>(5)?, "uploader": r.get::<_, Option<i64>>(6)?.and_then(|i| names.get(&i)), "created_at": r.get::<_, i64>(7)?, "reused": r.get::<_, i64>(8)?})))?.collect::<Result<Vec<_>, _>>()?;
     let v = v.into_iter().map(|mut x| { x["check"] = crate::verify::check_json(db, x["id"].as_i64().unwrap_or(0)); x }).collect();
     Ok(v)
 }
