@@ -16,9 +16,9 @@ adb shell pm grant io.github.frameender.alexandarr android.permission.POST_NOTIF
 adb shell am start -n io.github.frameender.alexandarr/.MainActivity
 sleep 8
 NODE_PATH=$PWD/android/emulator/node_modules node android/emulator/drive.js; code=$?
-adb logcat -d | grep -iE 'alexandarr|AndroidRuntime|ActivityTaskManager|lowmemorykiller|chromium' | tail -300 > out/logcat.txt
+timeout 60 adb logcat -d | grep -iE 'alexandarr|AndroidRuntime|ActivityTaskManager|lowmemorykiller|chromium' | tail -300 > out/logcat.txt
 [ $code = 0 ] || grep -iE 'FATAL|alexandarr|crash|died|kill' out/logcat.txt | tail -40
-got="$(adb shell 'cat "/sdcard/AAGames/Pick Two/Pick Two (USA).sfc" | sha256sum' | cut -c1-64)"
+got="$(timeout 120 adb shell 'cat "/sdcard/AAGames/Pick Two/Pick Two (USA).sfc" | sha256sum' | cut -c1-64)"
 want="$(sha256sum "roms/Pick Two (USA).sfc" | cut -c1-64)"
 if [ $code = 0 ] && [ "$got" != "$want" ]; then echo "The downloaded file differs"; adb shell ls -laR /sdcard/AAGames; code=1; fi
 kill $server

@@ -83,16 +83,38 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     console.log('steam trailer:', hls);
     const put = await w.evaluate(([p, b]) => window.alexandarr.request('PATCH', p, b, false), [`/api/v1/games/${gid}`, JSON.stringify({ trailers: [{ source: 'steam', src: hls, title: 'Steam trailer' }] })]);
     if (put.status !== 200) throw new Error(`Setting a trailer failed: ${put.body}`);
+    const play = (await ask('GET', `/games/${gid}`)).trailers[0].play;
+    // The emulator's software graphics can't decode video reliably, so here only check that the
+    // playlists and a piece of video arrive through the app's own request path. Chrome plays it below.
+    const parts = await w.evaluate(async (p) => {
+      const get = async (u) => { const r = await fetch(u); return { s: r.status, type: r.headers.get('content-type'), b: await r.arrayBuffer() }; };
+      const first = (text, from) => { const l = text.split('\n').map((x) => x.trim()).find((x) => x && !x.startsWith('#')); return l.startsWith('/') ? l : from.slice(0, from.lastIndexOf('/') + 1) + l; };
+      const m = await get(p); const vu = first(new TextDecoder().decode(m.b), p);
+      const v = await get(vu); const su = first(new TextDecoder().decode(v.b), vu);
+      const s = await get(su);
+      return { master: m.s, variant: v.s, segment: s.s, type: s.type, bytes: s.b.byteLength, url: su };
+    }, play);
+    console.log('trailer parts in the app:', JSON.stringify(parts));
+    if (parts.master !== 200 || parts.variant !== 200 || parts.segment !== 200 || parts.bytes < 10000) throw new Error('The trailer did not come through the app');
     await w.evaluate((id) => { location.hash = `/game/${id}`; }, gid); await w.waitForSelector('.mine-bar');
     await w.click('.mine-bar >> text=Add to favorites'); await w.waitForSelector('.mine-bar button.on');
-    await w.click('.tframe');
-    await w.waitForFunction(() => { const v = document.querySelector('.player video'); return (v && v.currentTime > 1) || document.querySelector('.player .note'); }, null, { timeout: 90000 });
-    const played = await w.evaluate(() => { const v = document.querySelector('.player video'); return { t: v.currentTime, h: v.videoHeight, note: document.querySelector('.player .note')?.textContent ?? '' }; });
-    console.log('trailer:', JSON.stringify(played));
-    await snap('10_trailer');
-    if (played.note || played.t <= 1) throw new Error('The trailer did not play');
+    await snap('10_game');
     await w.evaluate(() => { location.hash = '/library/favorite'; }); await w.waitForSelector('.cov');
     await w.evaluate(() => { location.hash = '/'; }); await w.waitForSelector('text=Recommended for you'); await snap('11_home');
+
+    // Play the trailer for real in Chrome, through the same server.
+    const { chromium } = require('playwright-core');
+    const b = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--autoplay-policy=no-user-gesture-required'] });
+    const pg = await (await b.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })).newPage();
+    await pg.goto('https://localhost:7667/'); await pg.fill('input[autocomplete=username]', 'bob'); await pg.fill('input[type=password]', 'correct-horse'); await pg.click('button.primary');
+    await pg.waitForSelector('.storebar'); await pg.evaluate((id) => { location.hash = `/game/${id}`; }, gid);
+    await pg.click('button.tframe', { timeout: 30000 });
+    await pg.waitForFunction(() => { const v = document.querySelector('.player video'); return (v && v.currentTime > 2) || document.querySelector('.player .note'); }, null, { timeout: 60000 });
+    const played = await pg.evaluate(() => { const v = document.querySelector('.player video'); return { t: v.currentTime, w: v.videoWidth, h: v.videoHeight, note: document.querySelector('.player .note')?.textContent ?? '' }; });
+    console.log('trailer in Chrome:', JSON.stringify(played));
+    fs.writeFileSync('out/12_trailer_chrome.png', await pg.screenshot());
+    await b.close();
+    if (played.note || played.t <= 2 || !played.h) throw new Error('The trailer did not play in Chrome');
     console.log('Everything worked');
     process.exit(0);
   } catch (e) { console.error(e); await snap('error').catch(() => {}); process.exit(1); }
