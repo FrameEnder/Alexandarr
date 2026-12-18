@@ -105,9 +105,11 @@ class MainActivity : Activity() {
     /** Controller buttons go to the screen with the store on it. */
     private fun padTarget(): WebView = views().firstOrNull { role(it) == "bottom" } ?: web
 
-    private fun applyDual(reload: Boolean = true) {
+    /** Puts the store on the second screen, or takes it off. Pages reload only when the layout really changes. */
+    private fun applyDual(reload: Boolean = true, force: Boolean = false) {
         val d = if (app.config.dual) otherDisplay() else null
-        if (d != null && second?.display?.displayId == d.displayId) { if (reload) { web.reload(); secondWeb?.reload() }; return }
+        if (d == null && second == null) return
+        if (d != null && second?.display?.displayId == d.displayId) { if (force) { web.reload(); secondWeb?.reload() }; return }
         second?.dismiss(); secondWeb?.destroy(); second = null; secondWeb = null
         if (d != null) {
             val p = object : Presentation(this, d) {
@@ -300,7 +302,7 @@ class MainActivity : Activity() {
             "setSettings" -> {
                 val o = a.getJSONObject(0)
                 if (o.has("connections")) c.connections = o.getInt("connections"); if (o.has("updateRepo")) { c.updateRepo = Updater.parse(o.getString("updateRepo")).url; release = null }; if (o.has("autoCheck")) c.autoCheck = o.getBoolean("autoCheck")
-                if (o.has("dual") || o.has("swapScreens")) { if (o.has("dual")) c.dual = o.getBoolean("dual"); if (o.has("swapScreens")) c.swapScreens = o.getBoolean("swapScreens"); runOnUiThread { applyDual() } }
+                if (o.has("dual") || o.has("swapScreens")) { if (o.has("dual")) c.dual = o.getBoolean("dual"); if (o.has("swapScreens")) c.swapScreens = o.getBoolean("swapScreens"); runOnUiThread { applyDual(force = o.has("swapScreens")) } }
                 return settingsJson()
             }
             "pickDownloadDir" -> { chooseDownloadDir(); return settingsJson() }
