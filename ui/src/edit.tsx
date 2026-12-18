@@ -100,7 +100,7 @@ function History({ g, set }: { g: FullGame; set: (g: FullGame) => void }) {
   const run = useAction();
   if (!data) return <Loading error={error} />;
   if (!data.length) return <Empty title="No changes yet"><p>Every edit appears here and can be undone.</p></Empty>;
-  return <div className="table"><table><tbody>{data.map((r) => <tr key={r.id}><td><b>{r.summary}</b></td><td>{r.by ?? 'Deleted account'}</td><td>{ago(r.at)}</td><td className="act"><button disabled={run.busy} onClick={() => run.do(async () => { set(await api('POST', `/games/${g.id}/history/${r.id}/restore`)); await reload(); }, 'Listing restored')}>Go back to before this</button></td></tr>)}</tbody></table></div>;
+  return <div className="table stack"><table><tbody>{data.map((r) => <tr key={r.id}><td><b>{r.summary}</b></td><td>{r.by ?? 'Deleted account'}</td><td>{ago(r.at)}</td><td className="act"><button disabled={run.busy} onClick={() => run.do(async () => { set(await api('POST', `/games/${g.id}/history/${r.id}/restore`)); await reload(); }, 'Listing restored')}>Go back to before this</button></td></tr>)}</tbody></table></div>;
 }
 
 export function EditPage({ id }: { id: string }) {

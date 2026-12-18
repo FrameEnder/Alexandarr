@@ -29,7 +29,7 @@ export function ModerationPage() {
   return <div className="wrap narrow"><h1>Flagged uploads</h1>
     {!open.length && <Empty title="No open flags"><p>{me.role === 'admin' ? 'Moderators flag uploads from a listing. Those flags land here.' : 'Use Flag on a listing to bring an upload to the admins.'}</p></Empty>}
     <ul className="flags">{open.map((x) => <li key={x.id}>{x.cover ? <img src={img(x.cover, 80)} alt="" /> : <span className="blank" />}<div><b>{x.game_id ? <A to={`/game/${x.game_id}`}>{x.game_title}</A> : x.game_title}</b><p>{reasonName(x.reason)}{x.note && `: ${x.note}`}</p><small>Flagged by {x.reporter ?? 'a deleted account'}, {ago(x.created_at).toLowerCase()}. Uploaded by {x.uploader ?? 'a deleted account'}.{x.game_status === 'hidden' && ' Already hidden.'}</small></div>{me.role === 'admin' && <button className="primary" onClick={() => set(x)}>Take action</button>}</li>)}</ul>
-    {old.length > 0 && <><h2 className="sec">Settled</h2><div className="table"><table><tbody>{old.map((x) => <tr key={x.id}><td><b>{x.game_title}</b><small>{reasonName(x.reason)}</small></td><td>{DID[x.resolution ?? ''] ?? x.resolution}<small>{x.resolution_note}</small></td><td>{x.resolver}</td><td>{ago(x.resolved_at)}</td></tr>)}</tbody></table></div></>}
+    {old.length > 0 && <><h2 className="sec">Settled</h2><div className="table stack"><table><tbody>{old.map((x) => <tr key={x.id}><td><b>{x.game_title}</b><small>{reasonName(x.reason)}</small></td><td>{DID[x.resolution ?? ''] ?? x.resolution}<small>{x.resolution_note}</small></td><td>{x.resolver}</td><td>{ago(x.resolved_at)}</td></tr>)}</tbody></table></div></>}
     {f && <ResolveDialog f={f} onClose={() => { set(null); void reload(); }} />}</div>;
 }
 
@@ -98,7 +98,7 @@ function Overview() {
 function Activity() {
   const { data, error } = useGet<{ by: string; action: string; detail: string; at: number }[]>('/admin/audit');
   if (!data) return <Loading error={error} />;
-  return <div className="table"><table><tbody>{data.map((a, i) => <tr key={i}><td>{ago(a.at)}</td><td><b>{a.by}</b></td><td>{a.action.replace(/_/g, ' ')}</td><td>{a.detail}</td></tr>)}</tbody></table></div>;
+  return <div className="table stack"><table><tbody>{data.map((a, i) => <tr key={i}><td>{ago(a.at)}</td><td><b>{a.by}</b></td><td>{a.action.replace(/_/g, ' ')}</td><td>{a.detail}</td></tr>)}</tbody></table></div>;
 }
 
 export function AdminPage() {
@@ -146,7 +146,7 @@ export function AccountPage() {
     <ControllerSettings />
     <h2 className="sec">API keys</h2><p className="soft">A key signs an app or script in as you. Make one per device, so you can revoke one without the others.</p>
     <form className="inline" onSubmit={(e) => { e.preventDefault(); void run.do(async () => { setMade(await api('POST', '/me/keys', { name })); set(''); await reload(); }); }}><input required placeholder="Name, such as Living room PC" aria-label="Key name" value={name} onChange={(e) => set(e.target.value)} /><button className="primary" disabled={run.busy}>Create key</button></form>
-    {!keys ? <Loading error={error} /> : keys.length > 0 && <div className="table"><table><tbody>{keys.map((k) => <tr key={k.id}><td><b>{k.name}</b><small><code>{k.prefix}…</code></small></td><td>{k.current ? 'This device' : `Used ${ago(k.last_used_at).toLowerCase()}`}</td><td className="act"><button onClick={() => setGone(k)}>Revoke</button></td></tr>)}</tbody></table></div>}
+    {!keys ? <Loading error={error} /> : keys.length > 0 && <div className="table stack"><table><tbody>{keys.map((k) => <tr key={k.id}><td><b>{k.name}</b><small><code>{k.prefix}…</code></small></td><td>{k.current ? 'This device' : `Used ${ago(k.last_used_at).toLowerCase()}`}</td><td className="act"><button onClick={() => setGone(k)}>Revoke</button></td></tr>)}</tbody></table></div>}
     <h2 className="sec">Password</h2><form className="form" onSubmit={(e) => { e.preventDefault(); void run.do(async () => { await api('POST', '/me/password', pw); setPw({ current_password: '', new_password: '' }); }, 'Password changed'); }}><div className="two"><Field label="Current password"><input required type="password" autoComplete="current-password" value={pw.current_password} onChange={(e) => setPw({ ...pw, current_password: e.target.value })} /></Field><Field label="New password"><input required type="password" minLength={8} autoComplete="new-password" value={pw.new_password} onChange={(e) => setPw({ ...pw, new_password: e.target.value })} /></Field></div><footer><button disabled={run.busy}>Change password</button></footer></form>
     <p><button onClick={signOut}>{native ? 'Disconnect this device' : 'Sign out'}</button></p>
     {made && <Dialog title={`Key for ${made.name}`} onClose={() => setMade(null)}><div className="stack"><p>Copy it now. It isn't shown again.</p><Copy text={made.api_key} /></div><footer><button className="primary" onClick={() => setMade(null)}>Done</button></footer></Dialog>}
