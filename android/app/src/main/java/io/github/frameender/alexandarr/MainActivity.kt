@@ -3,6 +3,13 @@ package io.github.frameender.alexandarr
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Presentation
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.view.Display
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -39,17 +46,7 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
-        web = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#131A2A"))
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.textZoom = 100
-            webViewClient = Client()
-            webChromeClient = WebChromeClient()
-            addJavascriptInterface(Bridge(), "AlexNative")
-        }
+        web = makeWeb(this)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0C111D")); addView(web, ViewGroup.LayoutParams(-1, -1)) }
         root.setOnApplyWindowInsetsListener { v, i ->
             if (Build.VERSION.SDK_INT >= 30) { val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()); v.setPadding(b.left, b.top, b.right, b.bottom) }
@@ -58,14 +55,108 @@ class MainActivity : Activity() {
         }
         setContentView(root)
         app.listener = { event("transfers", app.transfers.list(app.config.current).toString()) }
+        displays.registerDisplayListener(watch, null)
+        applyDual(reload = false)
         web.loadUrl("https://$HOST/")
         app.transfers.next()
     }
-    override fun onDestroy() { app.listener = null; web.destroy(); pool.shutdown(); super.onDestroy() }
-    @Deprecated("Deprecated in Java") override fun onBackPressed() { if (web.canGoBack()) web.goBack() else moveTaskToBack(true) }
+    override fun onStart() { super.onStart(); second?.show() }
+    override fun onStop() { second?.hide(); super.onStop() }
+    override fun onDestroy() { displays.unregisterDisplayListener(watch); second?.dismiss(); app.listener = null; web.destroy(); secondWeb?.destroy(); pool.shutdown(); super.onDestroy() }
+    @Deprecated("Deprecated in Java") override fun onBackPressed() {
+        if (second != null) { pad("b", true); pad("b", false); return }
+        if (web.canGoBack()) web.goBack() else moveTaskToBack(true)
+    }
 
-    private fun js(s: String) = runOnUiThread { if (!isDestroyed) web.evaluateJavascript(s, null) }
-    private fun event(ch: String, json: String) = js("window.__alxEvent&&__alxEvent('$ch',$json)")
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    private fun makeWeb(c: Context): WebView = WebView(c).apply {
+        setBackgroundColor(Color.parseColor("#131A2A"))
+        settings.javaScriptEnabled = true
+        settings.domStorageEnabled = true
+        settings.allowFileAccess = false
+        settings.allowContentAccess = false
+        settings.textZoom = 100
+        webViewClient = Client()
+        webChromeClient = WebChromeClient()
+        addJavascriptInterface(Bridge(this), "AlexNative")
+    }
+
+    private fun views() = listOfNotNull(web, secondWeb)
+    private fun js(v: WebView, s: String) = runOnUiThread { if (!isDestroyed) v.evaluateJavascript(s, null) }
+    private fun event(ch: String, json: String) = views().forEach { js(it, "window.__alxEvent&&__alxEvent('$ch',$json)") }
+
+    // ---- Two screens ----
+    private val displays by lazy { getSystemService(DisplayManager::class.java) }
+    private var second: Presentation? = null
+    private var secondWeb: WebView? = null
+    private val watch = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) = applyDual()
+        override fun onDisplayRemoved(id: Int) = applyDual()
+        override fun onDisplayChanged(id: Int) {}
+    }
+    /** Any screen besides this one: the AYN Thor shows its lower screen as a second display. */
+    @Suppress("DEPRECATION")
+    private fun otherDisplay(): Display? = displays.displays.firstOrNull { it.displayId != windowManager.defaultDisplay.displayId && it.state != Display.STATE_OFF && it.isValid }
+    private fun role(v: WebView): String = when {
+        second == null -> "single"
+        (v === web) != app.config.swapScreens -> "top"
+        else -> "bottom"
+    }
+    /** Controller buttons go to the screen with the store on it. */
+    private fun padTarget(): WebView = views().firstOrNull { role(it) == "bottom" } ?: web
+
+    private fun applyDual(reload: Boolean = true) {
+        val d = if (app.config.dual) otherDisplay() else null
+        if (d != null && second?.display?.displayId == d.displayId) { if (reload) { web.reload(); secondWeb?.reload() }; return }
+        second?.dismiss(); secondWeb?.destroy(); second = null; secondWeb = null
+        if (d != null) {
+            val p = object : Presentation(this, d) {
+                override fun dispatchKeyEvent(e: KeyEvent) = padKey(e) || super.dispatchKeyEvent(e)
+                override fun dispatchGenericMotionEvent(e: MotionEvent) = padMotion(e) || super.dispatchGenericMotionEvent(e)
+            }
+            val v = makeWeb(p.context)
+            p.setContentView(v)
+            if (runCatching { p.show() }.isFailure) { v.destroy(); if (reload) web.reload(); return }
+            second = p; secondWeb = v
+            v.loadUrl("https://$HOST/")
+        }
+        if (reload) web.reload()
+    }
+
+    // ---- Controllers: sent to the page as buttons, so every screen works the same way ----
+    private fun isPad(e: android.view.InputEvent) = e.source.let { it and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || it and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK || it and InputDevice.SOURCE_DPAD == InputDevice.SOURCE_DPAD }
+    private fun pad(b: String, down: Boolean) = js(padTarget(), "window.__alxPad&&__alxPad('$b',$down)")
+    fun padKey(e: KeyEvent): Boolean {
+        if (!isPad(e)) return false
+        val b = when (e.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER -> "a"; KeyEvent.KEYCODE_BUTTON_B -> "b"; KeyEvent.KEYCODE_BUTTON_X -> "x"; KeyEvent.KEYCODE_BUTTON_Y -> "y"
+            KeyEvent.KEYCODE_BUTTON_L1 -> "lb"; KeyEvent.KEYCODE_BUTTON_R1 -> "rb"; KeyEvent.KEYCODE_BUTTON_L2 -> "lt"; KeyEvent.KEYCODE_BUTTON_R2 -> "rt"
+            KeyEvent.KEYCODE_BUTTON_START -> "start"; KeyEvent.KEYCODE_BUTTON_SELECT -> "select"
+            KeyEvent.KEYCODE_DPAD_UP -> "up"; KeyEvent.KEYCODE_DPAD_DOWN -> "down"; KeyEvent.KEYCODE_DPAD_LEFT -> "left"; KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+            else -> return false
+        }
+        // The page repeats held directions itself.
+        if (e.repeatCount == 0 && (e.action == KeyEvent.ACTION_DOWN || e.action == KeyEvent.ACTION_UP)) pad(b, e.action == KeyEvent.ACTION_DOWN)
+        return true
+    }
+    private val stickHeld = HashSet<String>()
+    private var lastStick = 0f
+    fun padMotion(e: MotionEvent): Boolean {
+        if (e.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK || e.action != MotionEvent.ACTION_MOVE) return false
+        val x = e.getAxisValue(MotionEvent.AXIS_X).let { if (kotlin.math.abs(it) > 0.5f) it else e.getAxisValue(MotionEvent.AXIS_HAT_X) }
+        val y = e.getAxisValue(MotionEvent.AXIS_Y).let { if (kotlin.math.abs(it) > 0.5f) it else e.getAxisValue(MotionEvent.AXIS_HAT_Y) }
+        val lt = maxOf(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE))
+        val rt = maxOf(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS))
+        val now = buildSet { if (x < -0.5f) add("left"); if (x > 0.5f) add("right"); if (y < -0.5f) add("up"); if (y > 0.5f) add("down"); if (lt > 0.6f) add("lt"); if (rt > 0.6f) add("rt") }
+        for (b in stickHeld - now) pad(b, false)
+        for (b in now - stickHeld) pad(b, true)
+        stickHeld.clear(); stickHeld.addAll(now)
+        val ry = e.getAxisValue(MotionEvent.AXIS_RZ)
+        if (kotlin.math.abs(ry - lastStick) > 0.05f || (ry == 0f && lastStick != 0f)) { lastStick = ry; js(padTarget(), "window.__alxStick&&__alxStick(0,$ry)") }
+        return true
+    }
+    override fun dispatchKeyEvent(e: KeyEvent) = padKey(e) || super.dispatchKeyEvent(e)
+    override fun dispatchGenericMotionEvent(e: MotionEvent) = padMotion(e) || super.dispatchGenericMotionEvent(e)
 
     /** The page never touches the network: its files come from the app, and /api goes to the chosen server. */
     private inner class Client : WebViewClient() {
@@ -92,12 +183,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private inner class Bridge {
+    private inner class Bridge(private val view: WebView) {
         @JavascriptInterface fun version(): String = BuildConfig.VERSION_NAME
+        @JavascriptInterface fun screen(): String = role(view)
+        /** A message for the page on the other screen. */
+        @JavascriptInterface fun dual(msg: String) {
+            val m = runCatching { JSONObject(msg) }.getOrNull() ?: return
+            views().filter { it !== view }.forEach { js(it, "window.__alxEvent&&__alxEvent('dual',$m)") }
+        }
         @JavascriptInterface fun call(id: Int, fn: String, args: String) {
             pool.execute {
                 val (ok, v) = try { true to (run(fn, JSONArray(args)) ?: "null") } catch (e: Throwable) { false to JSONObject.quote(Net.explain(e)) }
-                js("__alx($id,$ok,$v)")
+                js(view, "__alx($id,$ok,$v)")
             }
         }
     }
@@ -123,7 +220,7 @@ class MainActivity : Activity() {
     private fun chooseDownloadDir(): Boolean { val u = choose(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) ?: return false; app.config.downloadDir = u.toString(); return true }
     private fun askToNotify() { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) runOnUiThread { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1) } }
 
-    private fun settingsJson() = app.config.run { JSONObject().put("downloadDir", if (downloadDir.isEmpty()) "" else app.disk.label(downloadDir)).put("connections", connections).put("updateRepo", updateRepo).put("autoCheck", autoCheck).toString() }
+    private fun settingsJson() = app.config.run { JSONObject().put("downloadDir", if (downloadDir.isEmpty()) "" else app.disk.label(downloadDir)).put("connections", connections).put("updateRepo", updateRepo).put("autoCheck", autoCheck).put("dual", dual).put("swapScreens", swapScreens).put("secondScreen", otherDisplay() != null).toString() }
     private fun check(): Updater.Release = Updater.latest(app.config.updateRepo).also { release = it }
 
     private fun run(fn: String, a: JSONArray): String? {
@@ -200,7 +297,12 @@ class MainActivity : Activity() {
                 app.transfers.act(if (ids == null) listOf(a.getString(0)) else (0 until ids.length()).map { ids.getString(it) }, a.getString(1))
             }
             "settings" -> return settingsJson()
-            "setSettings" -> { val o = a.getJSONObject(0); if (o.has("connections")) c.connections = o.getInt("connections"); if (o.has("updateRepo")) { c.updateRepo = Updater.parse(o.getString("updateRepo")).url; release = null }; if (o.has("autoCheck")) c.autoCheck = o.getBoolean("autoCheck"); return settingsJson() }
+            "setSettings" -> {
+                val o = a.getJSONObject(0)
+                if (o.has("connections")) c.connections = o.getInt("connections"); if (o.has("updateRepo")) { c.updateRepo = Updater.parse(o.getString("updateRepo")).url; release = null }; if (o.has("autoCheck")) c.autoCheck = o.getBoolean("autoCheck")
+                if (o.has("dual") || o.has("swapScreens")) { if (o.has("dual")) c.dual = o.getBoolean("dual"); if (o.has("swapScreens")) c.swapScreens = o.getBoolean("swapScreens"); runOnUiThread { applyDual() } }
+                return settingsJson()
+            }
             "pickDownloadDir" -> { chooseDownloadDir(); return settingsJson() }
             "checkUpdate" -> { val r = check(); return JSONObject().put("current", BuildConfig.VERSION_NAME).put("latest", r.version).put("available", Updater.newer(r.version, BuildConfig.VERSION_NAME)).put("notes", r.notes).put("page", r.page).toString() }
             "installUpdate" -> Updater.install(this, release ?: check()) { event("progress", it.toString()) }

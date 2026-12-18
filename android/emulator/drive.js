@@ -48,6 +48,32 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
     const id = (await ask('GET', '/games?q=pick%20two')).games[0].id;
     await w.evaluate((id) => { location.hash = `/game/${id}`; }, id); await w.click('.buy .primary'); await folder('AAGames'); await w.waitForSelector('.buy .done'); await snap('7_downloaded');
+    // A controller: Android's gamepad keys reach the page as buttons.
+    const key = (k) => execSync(`adb shell input gamepad keyevent KEYCODE_${k}`);
+    await w.evaluate(() => { location.hash = '/'; }); await w.waitForSelector('.storebar'); await wait(800);
+    key('DPAD_DOWN'); key('DPAD_DOWN'); await wait(600);
+    const pad = await w.evaluate(() => [document.documentElement.classList.contains('pad'), document.activeElement?.tagName, !!document.querySelector('.padbar')]);
+    console.log('controller', pad); if (!pad[0] || pad[1] === 'BODY' || !pad[2]) throw new Error('The controller did not reach the page');
+    await snap('8_controller');
+
+    // Two screens: a second display, like the AYN Thor's lower screen.
+    execSync('adb shell settings put global overlay_display_devices 640x560/240'); await wait(5000);
+    const st = await w.evaluate(() => window.alexandarr.settings()); console.log('second screen found:', st.secondScreen);
+    if (!st.secondScreen) throw new Error('The app did not see the second screen');
+    await w.evaluate(() => { window.alexandarr.setSettings({ dual: true }); });
+    let top, bottom;
+    for (let i = 0; i < 60 && !(top && bottom); i++) {
+      await wait(500);
+      for (const p of w.context().pages()) { const r = await p.evaluate(() => window.alexandarr?.screen).catch(() => null); if (r === 'top') top = p; if (r === 'bottom') bottom = p; }
+    }
+    if (!top || !bottom) throw new Error('Both screens did not start');
+    await bottom.waitForSelector('.ds-tile'); await wait(800);
+    key('DPAD_RIGHT'); await top.waitForSelector('.duo-in'); await wait(1200);
+    const shown = await top.innerText('.duo header'); console.log('upper screen shows:', shown.split('\n')[0]);
+    key('BUTTON_A'); await bottom.waitForSelector('.ds-open'); await top.waitForSelector('.duo-body'); await wait(800);
+    await snap('9_upper'); fs.writeFileSync('out/9_lower.png', await bottom.screenshot());
+    key('BUTTON_B'); await bottom.waitForSelector('.ds-grid');
+    await w.evaluate(() => window.alexandarr.setSettings({ dual: false })).catch(() => {});
     console.log('Everything worked');
     process.exit(0);
   } catch (e) { console.error(e); await snap('error').catch(() => {}); process.exit(1); }

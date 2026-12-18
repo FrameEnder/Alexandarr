@@ -116,3 +116,9 @@ Every push is built and tested by [GitHub Actions](.github/workflows/build.yml).
 | `android` | Kotlin app | build `ui` first, then `./gradlew assembleDebug` |
 
 Build `ui` before `server`, which carries it inside its own file.
+
+## Controllers and two screens
+
+Every app and the web page work with a controller. Under your name, **Account and settings, Controller**, choose when: when a controller is used (the default), always, or never. The D-pad or left stick moves, A selects, B goes back, X downloads, Y searches, LB and RB switch sections, Start opens the menu, and the right stick scrolls. The desktop app has a full-screen switch, also on F11.
+
+On a phone or handheld with a second screen, such as the AYN Thor, the Android app can use both: the selected game's art, screenshots and description above, and a store you browse with the controller or by touch below. Turn it on with **Use both screens** in the same place, and **Swap the screens** if they come out the wrong way round. In a browser, opening the page with `?screen=top` in one window and `?screen=bottom` in another does the same.

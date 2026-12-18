@@ -28,7 +28,7 @@ export type PickKind = 'files' | 'folder' | 'each';
 export interface UploadOptions { items: { token: string; path: string }[]; name: string; size: number; title: string; label: string; platform: string; game_id: number | null }
 export interface Saved { id: string; url: string; name: string; username: string; fingerprint: string }
 export interface Probe { url: string; name: string; version: string; fingerprint: string; trusted: boolean; setup_required: boolean }
-export interface ClientSettings { downloadDir: string; connections: number; updateRepo: string; autoCheck: boolean }
+export interface ClientSettings { downloadDir: string; connections: number; updateRepo: string; autoCheck: boolean; dual?: boolean; swapScreens?: boolean; secondScreen?: boolean; fullScreen?: boolean }
 export interface UpdateInfo { current: string; latest: string; available: boolean; notes: string; page: string }
 
 /** What moves files. The web page, the desktop app and the Android app each provide one. */
@@ -44,6 +44,10 @@ export interface Mover {
 /** The extra things an installed app can do. Absent on the web page. */
 export interface Native extends Mover {
   platform: 'linux' | 'windows' | 'android';
+  /** Android with two screens: which one this page is on. */
+  screen?: 'single' | 'top' | 'bottom';
+  dualSend?(msg: string): void;
+  onDual?(cb: (msg: unknown) => void): () => void;
   version: string;
   /** Android only: its web view can't see the body of a request it intercepts. */
   request?(method: string, path: string, body: string | null, base64: boolean): Promise<{ status: number; body: string }>;

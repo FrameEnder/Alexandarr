@@ -26,7 +26,7 @@ function Stage({ games }: { games: Game[] }) {
     <div className="wrap">
       <h1 className="sec">Featured today</h1>
       <div className="stage-row">
-        <button className="arrow" onClick={() => step(-1)} aria-label="Previous"><Icon n="left" s={32} /></button>
+        <button className="arrow" tabIndex={-1} onClick={() => step(-1)} aria-label="Previous"><Icon n="left" s={32} /></button>
         <A to={`/game/${g.id}`} className="stage-card">
           <span className="stage-art">{shot ? <img src={img(shot, 900)} alt="" /> : main && g.art.hero ? <><img src={img(main, 900)} alt="" />{g.art.logo ? <img className="over" src={img(g.art.logo, 400)} alt={g.title} /> : null}</> : <Wide g={g} w={900} eager />}</span>
           <span className="stage-info">
@@ -37,9 +37,9 @@ function Stage({ games }: { games: Game[] }) {
             <span className="foot"><span>{g.platform}</span><span>{bytes(g.size)}</span></span>
           </span>
         </A>
-        <button className="arrow" onClick={() => step(1)} aria-label="Next"><Icon n="right" s={32} /></button>
+        <button className="arrow" tabIndex={-1} onClick={() => step(1)} aria-label="Next"><Icon n="right" s={32} /></button>
       </div>
-      <div className="dots">{games.map((x, k) => <button key={x.id} className={k === i ? 'on' : ''} onClick={() => { setShot(null); set(k); }} aria-label={x.title} aria-current={k === i} />)}</div>
+      <div className="dots">{games.map((x, k) => <button key={x.id} tabIndex={-1} className={k === i ? 'on' : ''} onClick={() => { setShot(null); set(k); }} aria-label={x.title} aria-current={k === i} />)}</div>
     </div>
   </section>;
 }
@@ -51,9 +51,9 @@ function Row({ title, games, more }: { title: string; games: Game[]; more?: stri
   return <section className="wrap row">
     <header><h2 className="sec">{title}</h2>{more && <A to={more}>Browse all</A>}</header>
     <div className="shelf">
-      {games.length > 4 && <button className="arrow l" onClick={() => move(-1)} aria-label="Back"><Icon n="left" s={28} /></button>}
+      {games.length > 4 && <button className="arrow l" tabIndex={-1} onClick={() => move(-1)} aria-label="Back"><Icon n="left" s={28} /></button>}
       <div className="track" ref={r}>{games.map((g) => <A key={g.id} to={`/game/${g.id}`} className="card"><Wide g={g} /><span className="under"><b>{g.title}</b><small>{[g.platform, year(g)].filter(Boolean).join(', ')}</small></span></A>)}</div>
-      {games.length > 4 && <button className="arrow r" onClick={() => move(1)} aria-label="More"><Icon n="right" s={28} /></button>}
+      {games.length > 4 && <button className="arrow r" tabIndex={-1} onClick={() => move(1)} aria-label="More"><Icon n="right" s={28} /></button>}
     </div>
   </section>;
 }
@@ -221,7 +221,7 @@ function Get({ g }: { g: FullGame }) {
     <div className="buy"><span>{bytes(v.size)}</span>
       {t?.state === 'done' ? <button className="done" onClick={() => mover.transferAction(t.id, 'open')}>{native?.platform === 'android' ? 'Downloaded' : 'Open folder'}</button>
         : t ? <A to="/transfers" className="btn">{t.state === 'paused' ? 'Paused' : `${Math.floor((t.done / Math.max(1, t.size)) * 100)}% downloaded`}</A>
-          : <button className="primary" disabled={run.busy} onClick={start}>Download</button>}</div>
+          : <button className="primary" data-pad-x disabled={run.busy} onClick={start}>Download</button>}</div>
     {web && <Dialog title="Download in the browser" onClose={() => setWeb(false)}><div className="stack"><p>The browser gets the whole folder as one ZIP. It can't resume if the connection drops, so for large games the app is faster and safer.</p></div><footer><A to="/apps" className="btn" onClick={() => setWeb(false)}>Get the app</A><a className="btn primary" href={`/api/v1/versions/${v.id}/archive.zip`} onClick={() => setWeb(false)}>Download ZIP</a></footer></Dialog>}
   </section>;
 }

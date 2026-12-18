@@ -7,6 +7,8 @@ import { AccountPage, AdminPage, ApiPage, ModerationPage } from './admin';
 import { api, clearCache, native } from './api';
 import { EditPage } from './edit';
 import { A, AppCtx, Empty, Ext, Field, go, Icon, Menu, mover, useRoute } from './kit';
+import { DualBottom, DualTop, listen, PadBar, screen, send } from './controller';
+import './pad';
 import { AppsPage, TransfersPage, UploadPage } from './move';
 import { GamePage, HomePage, SearchPage, ShelfPage, StoreBar } from './store';
 import type { Me, Probe, Saved, ServerInfo, Transfer, UpdateInfo } from './types';
@@ -68,6 +70,7 @@ function Shell({ me, server, signOut }: { me: Me; server: ServerInfo; signOut: (
   useEffect(() => { void mover.transfers().then(setT); return mover.onTransfers(setT); }, []);
   useEffect(() => { scrollTo(0, 0); document.title = server.name; }, [path, server.name]);
   useEffect(() => { if (native) void native.settings().then((s) => (s.autoCheck ? native!.checkUpdate() : null)).then((u) => { if (u?.available) setUpdate(u); }).catch(() => {}); }, []);
+  if (screen !== 'single') return <AppCtx.Provider value={{ me, server, transfers, toast, signOut }}>{screen === 'top' ? <DualTop /> : <DualBottom />}<div className="toasts" role="status">{toasts.map((t) => <p key={t.id} className={t.bad ? 'bad' : ''}>{t.m}</p>)}</div></AppCtx.Provider>;
   const live = transfers.filter((t) => ['queued', 'scanning', 'running', 'finishing'].includes(t.state));
   const part = live.length ? live.reduce((a, t) => a + t.done, 0) / Math.max(1, live.reduce((a, t) => a + t.size, 0)) : 0;
   const seg = path.split('/').filter(Boolean);
@@ -96,6 +99,7 @@ function Shell({ me, server, signOut }: { me: Me; server: ServerInfo; signOut: (
     <main className={store ? 'store' : ''}>{page}</main>
     <footer className="end wrap"><span>{server.name}, running Alexandarr {server.version}</span><span><A to="/api">API</A> <Ext href={server.client_repo}>Source and releases</Ext></span></footer>
     <div className="toasts" role="status">{toasts.map((t) => <p key={t.id} className={t.bad ? 'bad' : ''}>{t.m}</p>)}</div>
+    <PadBar />
   </AppCtx.Provider>;
 }
 
@@ -110,9 +114,13 @@ function Root() {
       try { set({ server, me: await api<Me>('GET', '/me'), need: 'app', note: '' }); } catch (e: any) { if (e.status === 0 || e.status >= 500) throw e; set({ server, need: native ? 'connect' : 'login', note: e.status === 403 || native ? e.message : '' }); }
     } catch (e) { set({ need: 'down', note: (e as Error).message }); }
   }, []);
+  // The lower screen waits for the upper one to sign in.
+  useEffect(() => listen((m) => { if (m.t === 'reload' && screen === 'bottom') void start(); }), [start]);
+  useEffect(() => { if (screen === 'top' && s.need === 'app') send({ t: 'reload' }); }, [s.need]);
   useEffect(() => { void start(); const out = () => set((x) => (x.need === 'app' ? { ...x, need: native ? 'connect' : 'login', me: undefined, note: 'You were signed out.' } : x)); addEventListener('signed-out', out); return () => removeEventListener('signed-out', out); }, [start]);
   const signOut = async () => { await api('POST', '/auth/logout').catch(() => {}); if (native) { const c = (await native.servers()).current; if (c) await native.forgetServer(c); } go('/', true); await start(); };
   if (s.need === 'load') return <div className="loading" />;
+  if (screen === 'bottom' && s.need !== 'app') return <Gate title="Alexandarr"><p>Sign in on the upper screen.</p></Gate>;
   if (s.need === 'down') return <Gate title="Can't reach the server"><p>{s.note}</p><div className="btns"><button className="primary" onClick={() => { set({ need: 'load', note: '' }); void start(); }}>Try again</button>{native && <button onClick={() => void native!.useServer(null).then(start)}>Choose another server</button>}</div></Gate>;
   if (s.need === 'connect') return <ConnectPage done={start} note={s.note} />;
   if (s.need === 'setup') return <SetupPage done={start} />;

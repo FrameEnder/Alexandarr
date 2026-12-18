@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ago, api, bytes, count, img, native, useGet } from './api';
 import { A, Confirm, Copy, Dialog, Empty, Field, Loading, Menu, useAction, useApp, useRoute } from './kit';
 import { reasonName } from './store';
+import { ControllerSettings } from './controller';
 import type { ClientSettings, Role, UpdateInfo } from './types';
 
 // ---- Moderation ----
@@ -142,6 +143,7 @@ export function AccountPage() {
   const run = useAction();
   return <div className="wrap narrow"><h1>{me.username}</h1><p className="soft">{ROLE.find((r) => r[0] === me.role)![1]} since {new Date(me.created_at * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'long' })}</p>
     {native && <Device />}
+    <ControllerSettings />
     <h2 className="sec">API keys</h2><p className="soft">A key signs an app or script in as you. Make one per device, so you can revoke one without the others.</p>
     <form className="inline" onSubmit={(e) => { e.preventDefault(); void run.do(async () => { setMade(await api('POST', '/me/keys', { name })); set(''); await reload(); }); }}><input required placeholder="Name, such as Living room PC" aria-label="Key name" value={name} onChange={(e) => set(e.target.value)} /><button className="primary" disabled={run.busy}>Create key</button></form>
     {!keys ? <Loading error={error} /> : keys.length > 0 && <div className="table"><table><tbody>{keys.map((k) => <tr key={k.id}><td><b>{k.name}</b><small><code>{k.prefix}…</code></small></td><td>{k.current ? 'This device' : `Used ${ago(k.last_used_at).toLowerCase()}`}</td><td className="act"><button onClick={() => setGone(k)}>Revoke</button></td></tr>)}</tbody></table></div>}

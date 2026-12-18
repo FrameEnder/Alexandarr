@@ -33,6 +33,13 @@ class Config(c: Context) {
     var autoCheck: Boolean
         get() = p.getBoolean("autoCheck", true)
         set(v) = p.edit().putBoolean("autoCheck", v).apply()
+    /** Use a second screen when there is one, such as the AYN Thor's lower screen. */
+    var dual: Boolean
+        get() = p.getBoolean("dual", false)
+        set(v) = p.edit().putBoolean("dual", v).apply()
+    var swapScreens: Boolean
+        get() = p.getBoolean("swapScreens", false)
+        set(v) = p.edit().putBoolean("swapScreens", v).apply()
 
     private fun secret(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

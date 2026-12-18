@@ -91,11 +91,12 @@ const api = {
     const e = await shell.openPath(t.path);
     if (e) throw new Error(e);
   },
-  settings: () => ({ downloadDir: cfg.downloadDir, connections: cfg.connections, updateRepo: cfg.updateRepo, autoCheck: cfg.autoCheck }),
+  settings: () => ({ downloadDir: cfg.downloadDir, connections: cfg.connections, updateRepo: cfg.updateRepo, autoCheck: cfg.autoCheck, fullScreen: !!cfg.fullScreen }),
   async setSettings(s) {
     if (s.connections !== undefined) { cfg.connections = Math.max(1, Math.min(16, Number(s.connections) || 6)); await engine('connections', cfg.connections); }
     if (s.updateRepo !== undefined) { cfg.updateRepo = update.repoUrl(update.parseRepo(s.updateRepo)); release = undefined; }
     if (s.autoCheck !== undefined) cfg.autoCheck = !!s.autoCheck;
+    if (s.fullScreen !== undefined) { cfg.fullScreen = !!s.fullScreen; win?.setFullScreen(cfg.fullScreen); }
     save(); return api.settings();
   },
   async pickDownloadDir() { const r = await dialog.showOpenDialog(win, { title: 'Choose where downloads go', defaultPath: cfg.downloadDir, properties: ['openDirectory', 'createDirectory'] }); if (!r.canceled && r.filePaths[0]) { cfg.downloadDir = r.filePaths[0]; save(); } return api.settings(); },
@@ -155,6 +156,14 @@ async function serve(req) {
 function open() {
   win = new BrowserWindow({ width: cfg.width ?? 1320, height: cfg.height ?? 860, minWidth: 380, minHeight: 500, backgroundColor: '#131a2a', title: 'Alexandarr', icon: path.join(__dirname, '..', 'build', 'icon.png'), autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
   win.setMenuBarVisibility(false);
+  if (cfg.fullScreen) win.setFullScreen(true);
+  win.webContents.on('before-input-event', (e, i) => {
+    if (i.type !== 'keyDown' || (i.key !== 'F11' && !(i.key === 'Escape' && win.isFullScreen() && !cfg.fullScreen))) return;
+    e.preventDefault();
+    win.setFullScreen(i.key === 'F11' ? !win.isFullScreen() : false);
+  });
+  win.on('enter-full-screen', () => { cfg.fullScreen = true; save(); });
+  win.on('leave-full-screen', () => { cfg.fullScreen = false; save(); });
   win.webContents.setWindowOpenHandler(({ url }) => { api.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://ui/')) { e.preventDefault(); api.openExternal(url); } });
   win.on('close', (e) => {
