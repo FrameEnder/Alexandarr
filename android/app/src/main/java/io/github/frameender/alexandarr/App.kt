@@ -26,6 +26,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        Net.cacheDir = cacheDir
         config = Config(this)
         disk = SafDisk(this)
         transfers = Transfers(File(filesDir, "transfers"), disk, { config.server(it) }, { config.connections }) { listener?.invoke(); main.post { TransferService.refresh(this) } }

@@ -344,3 +344,61 @@ async fn library_shelves_trailers_and_recommendations() {
     let (_, q) = t.j("GET", "/recommendations?queue=true", &sam, Value::Null).await;
     assert!(q["games"].as_array().unwrap().iter().all(|g| g["id"] != delve), "{q}");
 }
+
+#[tokio::test]
+async fn verified_dumps_and_retroachievements() {
+    let mut t = start();
+    let (a, u) = (t.user("root", "admin"), t.user("sam", "user"));
+    let good = b"a clean cartridge dump".repeat(40);
+    let hacked = b"a translated cartridge".repeat(40);
+    let g1 = t.upload(&a, "Clean Game (USA)", &[("Clean Game (USA).gba", good.clone())]).await;
+    let g2 = t.upload(&a, "Hacked Game", &[("Hacked Game.gba", hacked)]).await;
+    let pc = t.upload(&a, "Some PC Game", &[("game.exe", b"MZ".repeat(50))]).await;
+    for g in [g1, g2] { assert_eq!(t.j("PATCH", &format!("/games/{g}"), &a, json!({"platform": "Game Boy Advance"})).await.0, 200); }
+    let sha = { use sha1::Digest; crate::auth::hex(&sha1::Sha1::digest(&good)).to_uppercase() };
+
+    // Without a list, the files are read but can't be judged yet.
+    while crate::verify::step(&t.app).await > 0 {}
+    let (_, v) = t.j("GET", &format!("/games/{g1}"), &u, Value::Null).await;
+    assert_eq!(v["versions"][0]["check"]["state"], "unknown", "{}", v["versions"][0]);
+    let (_, v) = t.j("GET", &format!("/games/{pc}"), &u, Value::Null).await;
+    assert_eq!(v["versions"][0]["check"]["state"], "none");
+
+    // An admin adds an official list.
+    let dat = format!(r#"<?xml version="1.0"?><datafile><header><name>Nintendo - Game Boy Advance</name><version>20261201</version></header>
+<game name="Clean Game (USA)"><rom name="Clean Game (USA).gba" size="{}" crc="00000000" sha1="{sha}"/></game></datafile>"#, good.len());
+    assert_eq!(t.raw("POST", "/admin/dumps/lists", &u, dat.clone().into_bytes(), "application/octet-stream").await.0, 403);
+    let (s, _, b) = t.raw("POST", "/admin/dumps/lists", &a, dat.into_bytes(), "application/octet-stream").await;
+    assert_eq!(s, 200, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(t.raw("POST", "/admin/dumps/lists", &a, b"not a list".to_vec(), "application/octet-stream").await.0, 400);
+    while crate::verify::step(&t.app).await > 0 {}
+    let (_, v) = t.j("GET", &format!("/games/{g1}"), &u, Value::Null).await;
+    assert_eq!(v["versions"][0]["check"], json!({"state": "verified", "source": "custom", "name": "Clean Game (USA)", "matched": 1, "total": 1}));
+    let (_, v) = t.j("GET", &format!("/games/{g2}"), &u, Value::Null).await;
+    assert_eq!(v["versions"][0]["check"]["state"], "unmatched");
+    let (_, st) = t.j("GET", "/admin/dumps", &a, Value::Null).await;
+    assert_eq!((st["counts"]["verified"].clone(), st["counts"]["unmatched"].clone()), (json!(1), json!(1)), "{st}");
+    assert_eq!(st["unmatched"][0]["title"], "Hacked Game");
+
+    // RetroAchievements: off until an admin adds a key; usernames are saved as given until then.
+    let (_, ach) = t.j("GET", &format!("/games/{g1}/achievements"), &u, Value::Null).await;
+    assert_eq!(ach["enabled"], false);
+    assert_eq!(t.j("PUT", "/me/retroachievements", &u, json!({"username": "bad name!"})).await.0, 400);
+    assert_eq!(t.j("PUT", "/me/retroachievements", &u, json!({"username": "Bob_RA"})).await.1["username"], "Bob_RA");
+    assert_eq!(t.j("GET", "/me", &u, Value::Null).await.1["ra_user"], "Bob_RA");
+    // A system list, as RetroAchievements would send it, links the game by checksum.
+    let md5 = { use md5::Digest; crate::auth::hex(&md5::Md5::digest(&good)) };
+    {
+        let db = t.app.db.get();
+        db.execute("INSERT INTO ra_games VALUES(900,5,'Clean Game',12,100,'/Images/1.png'),(901,5,'Hacked Game',3,10,'/Images/2.png')", []).unwrap();
+        db.execute("INSERT INTO ra_hashes VALUES(?,900)", [md5.to_lowercase()]).unwrap();
+        assert_eq!(crate::ra::find(&db, g1).unwrap(), Some((900, "hash")));
+        assert_eq!(crate::ra::find(&db, g2).unwrap(), Some((901, "title")));
+        assert_eq!(crate::ra::find(&db, pc).unwrap(), None);
+        db.execute("INSERT INTO game_ra VALUES(?,900,'hash',0)", [g1]).unwrap();
+    }
+    let (_, v) = t.j("GET", &format!("/games/{g1}"), &u, Value::Null).await;
+    assert_eq!(v["ra"], json!({"id": 900, "achievements": 12, "points": 100, "how": "hash"}));
+    assert_eq!(t.j("PUT", "/me/retroachievements", &u, json!({"username": ""})).await.1["username"], Value::Null);
+    assert_eq!(t.raw("GET", "/ra/media/../etc/passwd", &u, vec![], "").await.0, 404);
+}

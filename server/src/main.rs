@@ -12,7 +12,9 @@ mod files;
 mod games;
 mod library;
 mod meta;
+mod ra;
 mod recommend;
+mod verify;
 mod tls;
 mod uploads;
 
@@ -32,14 +34,14 @@ use tower_http::{compression::CompressionLayer, set_header::SetResponseHeaderLay
 pub struct Config { pub data: PathBuf, pub library: PathBuf, pub port: u16, pub tls: bool, pub secure_cookie: bool }
 
 #[derive(Clone, Default)]
-pub struct Settings { pub server_name: String, pub edit_policy: String, pub client_repo: String, pub igdb_client_id: String, pub igdb_client_secret: String, pub steamgriddb_key: String, pub rawg_key: String }
+pub struct Settings { pub server_name: String, pub edit_policy: String, pub client_repo: String, pub igdb_client_id: String, pub igdb_client_secret: String, pub steamgriddb_key: String, pub rawg_key: String, pub ra_key: String }
 
 impl Settings {
     pub fn load(db: &db::Db) -> Self {
         // A setting saved on the page wins over the environment variable.
         let g = |k: &str, d: &str| db.setting(k).or_else(|| env(&k.to_uppercase())).unwrap_or_else(|| d.into());
         Self { server_name: g("server_name", "Alexandarr"), edit_policy: g("edit_policy", "everyone"), client_repo: g("client_repo", "https://github.com/FrameEnder/Alexandarr"),
-            igdb_client_id: g("igdb_client_id", ""), igdb_client_secret: g("igdb_client_secret", ""), steamgriddb_key: g("steamgriddb_key", ""), rawg_key: g("rawg_key", "") }
+            igdb_client_id: g("igdb_client_id", ""), igdb_client_secret: g("igdb_client_secret", ""), steamgriddb_key: g("steamgriddb_key", ""), rawg_key: g("rawg_key", ""), ra_key: g("ra_key", "") }
     }
 }
 
@@ -117,6 +119,10 @@ pub fn router(app: App) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/me", get(auth::me))
         .route("/me/password", post(auth::change_password))
+        .route("/me/retroachievements", put(ra::set_user))
+        .route("/games/{id}/achievements", get(ra::achievements))
+        .route("/admin/dumps", get(verify::status))
+        .route("/admin/dumps/refresh", post(verify::refresh))
         .route("/me/keys", get(auth::my_keys).post(auth::create_key))
         .route("/me/keys/{id}", delete(auth::delete_key))
         .route("/home", get(games::home))
@@ -170,6 +176,8 @@ pub fn router(app: App) -> Router {
         .route("/games/{id}/art/{kind}", put(games::upload_art).layer(DefaultBodyLimit::max(art::MAX_BYTES + 1024)))
         .route("/art/{hash}", get(art::get))
         .route("/trailers/steam/{*path}", get(library::steam_trailer))
+        .route("/ra/media/{*path}", get(ra::media_proxy))
+        .route("/admin/dumps/lists", post(verify::upload).layer(DefaultBodyLimit::max(200 << 20)))
         .route("/art-preview", get(art::remote));
     let h = |k: &'static str, v: &'static str| SetResponseHeaderLayer::if_not_present(HeaderName::from_static(k), HeaderValue::from_static(v));
     Router::new().nest("/api/v1", json_api.merge(bulk))
@@ -242,6 +250,9 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(meta::worker(app.clone(), rx));
     app.requeue(&["pending", "error"]);
     tokio::spawn(meta::backfill_trailers(app.clone()));
+    tokio::spawn(verify::run(app.clone()));
+    tokio::spawn(art::warm(app.clone()));
+    tokio::spawn(ra::run(app.clone()));
     let a = app.clone();
     tokio::spawn(async move {
         loop {

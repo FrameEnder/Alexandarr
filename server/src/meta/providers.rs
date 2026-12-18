@@ -78,7 +78,7 @@ pub struct ArtOption { pub kind: &'static str, pub url: String, pub thumb: Strin
 
 #[derive(Clone)]
 pub struct Providers {
-    http: reqwest::Client,
+    pub http: reqwest::Client,
     pub igdb: Option<(String, String)>,
     pub sgdb: Option<String>,
     pub rawg: Option<String>,

@@ -58,6 +58,21 @@ fn reply(mime: &str, b: Vec<u8>) -> Response {
     ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=31536000, immutable"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], b).into_response()
 }
 
+/// Makes the smaller copies covers and banners are shown at, ahead of time, so the first person to
+/// see a picture doesn't wait for it to be resized.
+pub async fn warm(app: App) {
+    loop {
+        let list: Vec<(String, u32)> = app.db.get().prepare("SELECT hash,width FROM art WHERE width>320").and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()).unwrap_or_default();
+        for (hash, width) in list {
+            for w in [320u32, 480, 960] {
+                if w >= width || path(&app, &hash, &format!(".{w}")).exists() { continue; }
+                let _ = small(&app, &hash, w).await;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+    }
+}
+
 /// `?w=` gives a smaller copy, made once and kept.
 pub async fn get(State(app): State<App>, _u: User, Path(hash): Path<String>, Query(q): Query<Q>) -> Res<Response> {
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(AppError::not_found("That image")); }
@@ -66,11 +81,17 @@ pub async fn get(State(app): State<App>, _u: User, Path(hash): Path<String>, Que
     let full = path(&app, &hash, "");
     let target = q.w.and_then(|w| WIDTHS.iter().copied().find(|x| *x >= w)).filter(|w| *w < width);
     let Some(w) = target else { return Ok(reply(&mime, tokio::fs::read(full).await?)) };
-    let small = path(&app, &hash, &format!(".{w}"));
+    let out = small(&app, &hash, w).await?;
     let sniff = |b: &[u8]| if b.starts_with(b"\x89PNG") { "image/png" } else { "image/jpeg" };
-    if let Ok(b) = tokio::fs::read(&small).await { return Ok(reply(sniff(&b), b)); }
+    Ok(reply(sniff(&out), out))
+}
+
+async fn small(app: &App, hash: &str, w: u32) -> Res<Vec<u8>> {
+    let full = path(app, hash, "");
+    let small = path(app, hash, &format!(".{w}"));
+    if let Ok(b) = tokio::fs::read(&small).await { return Ok(b); }
     let _permit = app.resize.acquire().await?;
-    let out = tokio::task::spawn_blocking(move || -> Res<Vec<u8>> {
+    tokio::task::spawn_blocking(move || -> Res<Vec<u8>> {
         if let Ok(b) = std::fs::read(&small) { return Ok(b); }
         let b = std::fs::read(full)?;
         let img = reader(&b)?.decode()?.thumbnail(w, u32::MAX);
@@ -79,12 +100,11 @@ pub async fn get(State(app): State<App>, _u: User, Path(hash): Path<String>, Que
         if alpha {
             img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)?;
         } else {
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 86).encode_image(&img.to_rgb8())?;
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 84).encode_image(&img.to_rgb8())?;
         }
         std::fs::write(small, &out)?;
         Ok(out)
-    }).await??;
-    Ok(reply(sniff(&out), out))
+    }).await?
 }
 
 #[derive(Deserialize)]

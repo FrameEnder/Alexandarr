@@ -152,6 +152,12 @@ export function focus(el: HTMLElement | null | undefined, type = false) {
   }
   if (type) typing(el);
   el.focus({ preventScroll: true });
+  // The marked element shows the focus ring even when the page doesn't have the system's focus, as on
+  // a handheld's second screen, where the browser moves focus without saying so.
+  // An attribute, not a class: React rewrites class names when it redraws.
+  document.querySelectorAll('[data-pad-at]').forEach((x) => x !== el && x.removeAttribute('data-pad-at'));
+  el.setAttribute('data-pad-at', '');
+  if (!document.hasFocus() && document.activeElement === el) el.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
   el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 /** The first thing on screen, leaving out the header. */

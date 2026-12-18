@@ -80,8 +80,30 @@ CREATE TABLE game_trailers(game_id INTEGER NOT NULL REFERENCES games(id) ON DELE
 ALTER TABLE games ADD COLUMN trailers_at INTEGER;
 "#;
 
+/// Checksums of game files, the No-Intro and Redump lists, RetroAchievements matches, and each person's RetroAchievements name.
+const CHECKS: &str = r#"
+CREATE TABLE file_hashes(version_id INTEGER NOT NULL REFERENCES versions(id) ON DELETE CASCADE, idx INTEGER NOT NULL, inner TEXT NOT NULL,
+  size INTEGER NOT NULL, crc TEXT NOT NULL, md5 TEXT NOT NULL, sha1 TEXT NOT NULL, bare TEXT, ra_md5 TEXT, PRIMARY KEY(version_id,idx,inner)) WITHOUT ROWID;
+CREATE INDEX file_hashes_ra ON file_hashes(ra_md5);
+CREATE TABLE version_hashed(version_id INTEGER PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE, at INTEGER NOT NULL);
+CREATE TABLE version_checks(version_id INTEGER PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE, state TEXT NOT NULL, system TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', matched INTEGER NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0, checked_at INTEGER NOT NULL);
+CREATE TABLE dat_sets(system TEXT NOT NULL, source TEXT NOT NULL, version TEXT NOT NULL, entries INTEGER NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY(system,source)) WITHOUT ROWID;
+CREATE TABLE dat_roms(system TEXT NOT NULL, source TEXT NOT NULL, game TEXT NOT NULL, rom TEXT NOT NULL, size INTEGER NOT NULL, crc TEXT NOT NULL, sha1 TEXT NOT NULL);
+CREATE INDEX dat_roms_sha1 ON dat_roms(system,sha1);
+CREATE INDEX dat_roms_crc ON dat_roms(system,crc,size);
+CREATE INDEX dat_roms_set ON dat_roms(system,source);
+CREATE TABLE ra_games(id INTEGER PRIMARY KEY, console INTEGER NOT NULL, title TEXT NOT NULL, achievements INTEGER NOT NULL, points INTEGER NOT NULL, icon TEXT NOT NULL);
+CREATE INDEX ra_games_console ON ra_games(console);
+CREATE TABLE ra_hashes(md5 TEXT PRIMARY KEY, game INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE ra_lists(console INTEGER PRIMARY KEY, fetched_at INTEGER NOT NULL);
+CREATE TABLE game_ra(game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE, ra_id INTEGER, how TEXT NOT NULL, checked_at INTEGER NOT NULL);
+CREATE TABLE ra_cache(key TEXT PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+ALTER TABLE users ADD COLUMN ra_user TEXT;
+"#;
+
 /// Schema steps in order. Add new ones to the end; never edit a released one.
-const MIGRATIONS: &[&str] = &[SCHEMA, LIBRARY];
+const MIGRATIONS: &[&str] = &[SCHEMA, LIBRARY, CHECKS];
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {

@@ -150,7 +150,7 @@ pub async fn settings(State(app): State<App>, u: User) -> Res<Json<Value>> {
     let s = app.settings.read().clone();
     // Keys are write-only: the page learns only whether one is set.
     Ok(Json(json!({"server_name": s.server_name, "edit_policy": s.edit_policy, "client_repo": s.client_repo,
-        "igdb_client_id_set": !s.igdb_client_id.is_empty(), "igdb_client_secret_set": !s.igdb_client_secret.is_empty(), "steamgriddb_key_set": !s.steamgriddb_key.is_empty(), "rawg_key_set": !s.rawg_key.is_empty()})))
+        "igdb_client_id_set": !s.igdb_client_id.is_empty(), "igdb_client_secret_set": !s.igdb_client_secret.is_empty(), "steamgriddb_key_set": !s.steamgriddb_key.is_empty(), "rawg_key_set": !s.rawg_key.is_empty(), "ra_key_set": !s.ra_key.is_empty()})))
 }
 
 pub async fn set_settings(State(app): State<App>, u: User, J(b): J<serde_json::Map<String, Value>>) -> Res<Json<Value>> {
@@ -161,7 +161,7 @@ pub async fn set_settings(State(app): State<App>, u: User, J(b): J<serde_json::M
             "server_name" if v.is_empty() || v.chars().count() > 60 => return Err(AppError::bad("The server name must be 1 to 60 characters.")),
             "edit_policy" if v != "everyone" && v != "uploader" => return Err(AppError::bad("edit_policy must be everyone or uploader.")),
             "client_repo" if !url::Url::parse(v).is_ok_and(|u| u.scheme().starts_with("http") && u.path_segments().is_some_and(|s| s.filter(|x| !x.is_empty()).count() >= 2)) => return Err(AppError::bad("Enter the repository's full address, such as https://github.com/owner/name.")),
-            "server_name" | "edit_policy" | "client_repo" | "igdb_client_id" | "igdb_client_secret" | "steamgriddb_key" | "rawg_key" => {}
+            "server_name" | "edit_policy" | "client_repo" | "igdb_client_id" | "igdb_client_secret" | "steamgriddb_key" | "rawg_key" | "ra_key" => {}
             _ => return Err(AppError::bad(format!("{k} is not a setting."))),
         }
     }
@@ -170,6 +170,8 @@ pub async fn set_settings(State(app): State<App>, u: User, J(b): J<serde_json::M
     app.db.audit(u.who(), "settings", &format!("Changed {}", b.keys().cloned().collect::<Vec<_>>().join(", ")));
     // A new key may settle games that had no match.
     if b.keys().any(|k| k.contains("igdb") || k.contains("rawg")) { app.requeue(&["review", "unmatched", "error"]); }
+    // A new RetroAchievements key fetches the lists again.
+    if b.contains_key("ra_key") { let db = app.db.get(); db.execute_batch("DELETE FROM ra_lists; DELETE FROM game_ra; DELETE FROM ra_cache;")?; }
     settings(State(app), u).await
 }
 

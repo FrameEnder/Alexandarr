@@ -279,6 +279,7 @@ fn full(app: &App, db: &Connection, u: &User, id: i64) -> Res<Value> {
     g["versions"] = json!(versions_json(db, id)?);
     g["trailers"] = trailers_json(db, id)?;
     g["mine"] = mine(db, u, id)?;
+    g["ra"] = crate::ra::summary(db, id);
     g["can_edit"] = json!(can_edit(app, db, u, id)?);
     if u.role >= Role::Mod { g["open_flags"] = json!(db.query_row("SELECT COUNT(*) FROM flags WHERE game_id=? AND status='open'", [id], |r| r.get::<_, i64>(0))?); }
     Ok(g)

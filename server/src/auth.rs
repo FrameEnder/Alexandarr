@@ -239,8 +239,8 @@ pub async fn logout(State(app): State<App>, u: User) -> Res<Response> {
 
 pub async fn me(State(app): State<App>, u: User) -> Res<Json<Value>> {
     let db = app.db.get();
-    let (role, created): (String, i64) = db.query_row("SELECT role,created_at FROM users WHERE id=?", [u.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(Json(json!({"id": u.id, "username": u.name, "role": role, "created_at": created, "session": u.session})))
+    let (role, created, ra): (String, i64, Option<String>) = db.query_row("SELECT role,created_at,ra_user FROM users WHERE id=?", [u.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(Json(json!({"id": u.id, "username": u.name, "role": role, "created_at": created, "session": u.session, "ra_user": ra, "ra_enabled": !app.settings.read().ra_key.is_empty()})))
 }
 
 #[derive(Deserialize)]

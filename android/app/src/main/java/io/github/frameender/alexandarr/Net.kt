@@ -33,7 +33,12 @@ object Net {
     private const val CHANGED = "The server's certificate has changed. If you didn't replace it, someone may be intercepting the connection. To accept a new certificate, disconnect and add the server again."
     private val JSON = "application/json".toMediaType()
     private val BIN = "application/octet-stream".toMediaType()
-    private val base = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).writeTimeout(90, TimeUnit.SECONDS).build()
+    /** Where pictures from the server are kept, so covers show at once the next time. Set before first use. */
+    @Volatile var cacheDir: java.io.File? = null
+    private val base by lazy {
+        OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS).writeTimeout(90, TimeUnit.SECONDS)
+            .apply { cacheDir?.let { cache(okhttp3.Cache(java.io.File(it, "http"), 256L shl 20)) } }.build()
+    }
     private val clients = ConcurrentHashMap<String, OkHttpClient>()
 
     fun fingerprint(c: X509Certificate) = MessageDigest.getInstance("SHA-256").digest(c.encoded).joinToString(":") { "%02X".format(it) }
