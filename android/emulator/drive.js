@@ -150,7 +150,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // What each page of the app shows, to see why.
     for (const v of d.webViews()) {
       const p = await v.page().catch(() => null); if (!p) continue;
-      for (const q of p.context().pages()) console.error('page:', await q.evaluate(() => JSON.stringify({ screen: window.alexandarr?.screen, at: location.href, text: document.body.innerText.slice(0, 300), html: document.body.innerHTML.length })).catch((x) => String(x)));
+      for (const q of p.context().pages()) console.error('page:', await q.evaluate(() => JSON.stringify({ screen: window.alexandarr?.screen, at: location.href, text: document.body.innerText.slice(0, 300), html: document.body.innerHTML.length, waiting: window.__alxPending?.() })).catch((x) => String(x)));
     }
     process.exit(1);
   }

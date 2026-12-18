@@ -16,6 +16,7 @@ adb shell pm grant io.github.frameender.alexandarr android.permission.POST_NOTIF
 adb shell am start -n io.github.frameender.alexandarr/.MainActivity
 sleep 8
 NODE_PATH=$PWD/android/emulator/node_modules node android/emulator/drive.js; code=$?
+[ $code = 0 ] || { echo '--- server log, last lines'; tail -40 out/server.log; }
 timeout 60 adb logcat -d | grep -iE 'alexandarr|AndroidRuntime|ActivityTaskManager|lowmemorykiller|chromium' | tail -300 > out/logcat.txt
 [ $code = 0 ] || grep -iE 'FATAL|alexandarr|crash|died|kill' out/logcat.txt | tail -40
 got="$(timeout 120 adb shell 'cat "/sdcard/AAGames/Pick Two/Pick Two (USA).sfc" | sha256sum' | cut -c1-64)"
