@@ -8,6 +8,10 @@ export interface Folders {
   map: Record<string, string>;
   /** A game that is one file goes straight into its platform folder, not into a folder of its own. */
   flat: boolean;
+  /** Platform name to a folder chosen on this device, used instead of the download folder. */
+  dirs?: Record<string, { root: string; label: string }>;
+  /** Folders looked through for games that are already here. */
+  scan?: { folders: { root: string; label: string }[]; auto: boolean };
 }
 
 // ES-DE's system folders. EmuDeck and RetroDECK use the same names.

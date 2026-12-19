@@ -104,6 +104,7 @@ pub const API: &[Ep] = &[
   ep("GET","/saves/revisions/{rev}/files","user","Cloud saves","A revision's files","Base64, for a device to write back.","",r#"{"rev":31,"digest":"ab12…","files":[{"path":"saves/Example Game (USA).srm","data":"AAAA"}]}"#),
   ep("GET","/saves/revisions/{rev}/zip","user","Cloud saves","Download a revision as a ZIP","","","(a ZIP file)"),
   ep("POST","/saves/revisions/{rev}/restore","user","Cloud saves","Bring back an older revision","Copies it as the newest, so every device picks it up on its next sync.","",r#"{"rev":32,"set":{"id":4,"head":32}}"#),
+  ep("GET","/library/fingerprints","user","Library","Fingerprints for finding games on a device","Every stored file of every listed game: size (s), SHA-256 of its first 8 MB chunk (f), and SHA-256 of all its chunk hashes joined (w); and ROMs inside archives by size and SHA-1. A device hashes only files whose size matches. versions describes each version.","",r#"{"chunk":8388608,"versions":{"59":{"game_id":59,"title":"Pocket Comet","label":"","kind":"file","platform":"Game Boy Advance","files":1}},"files":[{"v":59,"i":0,"p":"Pocket Comet (Europe).gba","s":4194304,"f":"9f86…","w":"60303…"}],"inner":[{"v":61,"i":0,"p":"Tale (USA).sfc","s":1048576,"h":"a94a8fe5…"}]}"#),
 ];
 
 pub fn openapi() -> Value {

@@ -164,6 +164,18 @@ test('a new version only sends what changed', async () => {
   const down = await settle(e, e.download({ server: 's', version_id: up.version_id, game_id: up.game_id, title: 'Test Quest', target: path.join(dir, 'out-v2') }));
   assert.deepEqual(tree(down.path), tree(source));
 });
+test('a game found on this computer is linked as installed, once, and can be deleted', async () => {
+  const e = engine('link');
+  const where = path.join(dir, 'found', 'Test Quest');
+  fs.cpSync(source, where, { recursive: true });
+  const [id] = await e.link([{ server: 's', version_id: 5, game_id: 7, title: 'Test Quest', size: 10, path: where }]);
+  const again = await e.link([{ server: 's', version_id: 5, game_id: 7, title: 'Test Quest', size: 10, path: where + path.sep }]);
+  assert.deepEqual(again, [id]);
+  const j = e.list().find((x) => x.id === id);
+  assert.equal(j.state, 'done'); assert.equal(j.path, where); assert.equal(j.linked, true);
+  await e.act(id, 'delete');
+  assert.ok(!fs.existsSync(where));
+});
 test('unsafe paths from a server are refused', () => {
   for (const p of ['../x', '/etc/passwd', 'a/../../x', '', 'a//b', '..\\x']) assert.throws(() => safePath('/tmp/root', p), p);
   assert.equal(safePath('/tmp/root', 'a/b.txt'), path.resolve('/tmp/root/a/b.txt'));

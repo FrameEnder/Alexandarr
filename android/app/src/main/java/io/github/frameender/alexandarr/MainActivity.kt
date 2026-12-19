@@ -231,6 +231,14 @@ class MainActivity : Activity() {
     }
 
     private val saves by lazy { Saves(app.disk) }
+    @Volatile private var scanning: Scan? = null
+    /** A scanned path (a chosen folder, a slash, and the path inside) back to the file or folder it names. */
+    private fun resolveFound(path: String): String {
+        val root = contentResolver.persistedUriPermissions.map { it.uri.toString() }.filter { path == it || path.startsWith("$it/") }.maxByOrNull { it.length } ?: throw Fatal("Choose that folder again.")
+        var cur = app.disk.ensure(root, "")
+        for (p in path.removePrefix(root).split('/').filter { it.isNotEmpty() }) cur = app.disk.children(cur).entries.firstOrNull { it.key.equals(p, true) }?.value ?: throw Fatal("$path isn't there any more.")
+        return cur
+    }
     /** Save folders are only ones this app was given, with write access. */
     private fun owned(root: String): String { if (contentResolver.persistedUriPermissions.none { it.uri.toString() == root && it.isWritePermission }) throw Fatal("Choose that save folder again."); return root }
     private fun external(u: String) { if (u.startsWith("https://") || u.startsWith("http://")) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
@@ -320,9 +328,10 @@ class MainActivity : Activity() {
             }
             "startDownload" -> {
                 val o = a.getJSONObject(0)
-                if (contentResolver.persistedUriPermissions.none { it.uri.toString() == c.downloadDir && it.isWritePermission } && !chooseDownloadDir()) throw Fatal("Choose a folder for downloads first.")
+                if (o.optString("dir").isBlank() && contentResolver.persistedUriPermissions.none { it.uri.toString() == c.downloadDir && it.isWritePermission } && !chooseDownloadDir()) throw Fatal("Choose a folder for downloads first.")
                 askToNotify()
-                val target = o.optString("folder").takeIf { it.isNotBlank() }?.let { app.disk.ensure(c.downloadDir, it) } ?: c.downloadDir
+                val target = o.optString("dir").takeIf { it.isNotBlank() }?.let { owned(it) }
+                    ?: o.optString("folder").takeIf { it.isNotBlank() }?.let { app.disk.ensure(c.downloadDir, it) } ?: c.downloadDir
                 return JSONObject.quote(app.transfers.download(c.current!!, o.getLong("version_id"), o.getLong("game_id"), o.getString("title"), target, o.optBoolean("flat")))
             }
             "transfers" -> return app.transfers.list(c.current).toString()
@@ -346,7 +355,23 @@ class MainActivity : Activity() {
             "checkUpdate" -> { val r = check(); return JSONObject().put("current", BuildConfig.VERSION_NAME).put("latest", r.version).put("available", Updater.newer(r.version, BuildConfig.VERSION_NAME)).put("notes", r.notes).put("page", r.page).toString() }
             "installUpdate" -> Updater.install(this, release ?: check()) { event("progress", it.toString()) }
             "openExternal" -> runOnUiThread { external(a.getString(0)) }
-            "pickSaveFolder" -> {
+            "scanFiles" -> {
+                val o = a.getJSONObject(0)
+                if (o.optString("roots") == "computer") throw Fatal("Android apps can only look in folders you choose. Choose your ROM folders instead.")
+                val roots = o.getJSONArray("roots").let { r -> (0 until r.length()).map { owned(r.getString(it)) } }
+                val sizes = o.getJSONArray("sizes").let { r -> (0 until r.length()).associate { i -> r.getJSONArray(i).let { p -> p.getLong(0) to p.getJSONArray(1).let { h -> (0 until h.length()).map { h.getString(it) }.toSet() } } } }
+                val inner = o.getJSONArray("inner").let { r -> (0 until r.length()).map { r.getLong(it) }.toSet() }
+                scanning?.stop = true
+                val sc = Scan(app.disk).also { scanning = it }
+                try { return sc.run(roots, o.getLong("chunk"), sizes, inner) { event("scan", it.toString()) }.toString() } finally { if (scanning === sc) scanning = null }
+            }
+            "cancelScan" -> scanning?.stop = true
+            "linkLocal" -> {
+                val l = a.getJSONArray(0)
+                val list = (0 until l.length()).map { l.getJSONObject(it) }.map { it.put("ref", resolveFound(it.getString("path"))) }
+                return JSONArray(app.transfers.link(c.current!!, list)).toString()
+            }
+            "pickFolder", "pickSaveFolder" -> {
                 val u = choose(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) ?: return "null"
                 return JSONObject().put("root", u.toString()).put("label", app.disk.label(u.toString())).toString()
             }

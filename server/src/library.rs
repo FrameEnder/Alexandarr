@@ -335,3 +335,38 @@ pub async fn steam_trailer(State(app): State<App>, _u: User, Path(path): Path<St
     if let Some(n) = r.content_length() { out = out.header(header::CONTENT_LENGTH, n); }
     Ok(out.body(Body::from_stream(r.bytes_stream())).unwrap().into_response())
 }
+
+/// What a device needs to find games it already has: every file's size, the SHA-256 of its first chunk and of
+/// all its chunk hashes together, and the SHA-1 of ROMs inside archives. A device only reads files whose size
+/// matches, so even a whole computer is quick to check.
+pub async fn fingerprints(State(app): State<App>, _u: User) -> Res<Json<Value>> {
+    let app2 = app.clone();
+    let v = tokio::task::spawn_blocking(move || -> Res<Value> {
+        let db = app2.db.get();
+        let chunk = crate::files::CHUNK as i64;
+        let mut versions = serde_json::Map::new();
+        let mut q = db.prepare("SELECT v.id,v.game_id,g.title,v.label,v.kind,g.platform,v.file_count FROM versions v JOIN games g ON g.id=v.game_id WHERE g.status='active' AND v.chunk_size=?")?;
+        let mut rows = q.query([chunk])?;
+        while let Some(r) = rows.next()? {
+            versions.insert(r.get::<_, i64>(0)?.to_string(), json!({"game_id": r.get::<_, i64>(1)?, "title": r.get::<_, String>(2)?, "label": r.get::<_, String>(3)?,
+                "kind": r.get::<_, String>(4)?, "platform": r.get::<_, String>(5)?, "files": r.get::<_, i64>(6)?}));
+        }
+        let mut files = vec![];
+        let mut q = db.prepare("SELECT f.version_id,f.idx,f.path,f.size,f.hashes FROM version_files f JOIN versions v ON v.id=f.version_id JOIN games g ON g.id=v.game_id WHERE g.status='active' AND v.chunk_size=? AND f.size>0")?;
+        let mut rows = q.query([chunk])?;
+        while let Some(r) = rows.next()? {
+            let h: Vec<u8> = r.get(4)?;
+            if h.len() < 32 { continue; }
+            files.push(json!({"v": r.get::<_, i64>(0)?, "i": r.get::<_, i64>(1)?, "p": r.get::<_, String>(2)?, "s": r.get::<_, i64>(3)?,
+                "f": crate::auth::hex(&h[..32]), "w": crate::auth::hex(&crate::files::sha256(&h))}));
+        }
+        let mut inner = vec![];
+        let mut q = db.prepare("SELECT h.version_id,h.idx,h.inner,h.size,h.sha1 FROM file_hashes h JOIN versions v ON v.id=h.version_id JOIN games g ON g.id=v.game_id WHERE g.status='active' AND h.inner<>'' AND h.size>0 AND h.sha1<>''")?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            inner.push(json!({"v": r.get::<_, i64>(0)?, "i": r.get::<_, i64>(1)?, "p": r.get::<_, String>(2)?, "s": r.get::<_, i64>(3)?, "h": r.get::<_, String>(4)?.to_lowercase()}));
+        }
+        Ok(json!({"chunk": chunk, "versions": versions, "files": files, "inner": inner}))
+    }).await??;
+    Ok(Json(v))
+}

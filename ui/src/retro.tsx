@@ -81,7 +81,7 @@ export function FolderSettings({ s, set }: { s: ClientSettings; set: (s: ClientS
   const ex = folderFor(f, 'Game Boy Advance');
   const where = s.downloadDir || 'the download folder';
   return <div className="field folders"><span>Folders by platform</span>
-    <select value={f.preset} onChange={(e) => save(e.target.value === 'custom' ? { ...f, preset: 'custom' } : presetFolders(e.target.value, platforms), 'Folders saved')} aria-label="How games are sorted into folders">
+    <select value={f.preset} onChange={(e) => save(e.target.value === 'custom' ? { ...f, preset: 'custom' } : { ...presetFolders(e.target.value, platforms), dirs: f.dirs, scan: f.scan }, 'Folders saved')} aria-label="How games are sorted into folders">
       {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}{f.preset === 'custom' && <option value="custom">Your own folders</option>}
     </select>
     <small>{PRESETS.find((p) => p.id === f.preset)?.note ?? 'Folders you set for each platform.'} A Game Boy Advance game goes to <code>{ex ? `${where}/${ex}/` : `${where}/`}</code>{ex && f.flat ? ' as its ROM file.' : ' in a folder of its own.'}</small>
@@ -90,6 +90,23 @@ export function FolderSettings({ s, set }: { s: ClientSettings; set: (s: ClientS
       <button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}><Icon n={open ? 'up' : 'down'} s={16} />{open ? 'Hide' : 'Change'} the folder for each platform</button>
       {open && <div className="plat-folders">{platforms.map((p) => <label key={p}><span>{p}</span><input defaultValue={folderFor(f, p)} placeholder="Download folder" onBlur={(e) => { const v = e.target.value.trim(); if (v !== folderFor(f, p)) void save({ ...f, preset: 'custom', map: { ...f.map, [p]: v } }); }} /></label>)}</div>}
     </>}
+    {native?.pickFolder && <InstallDirs f={f} platforms={platforms} save={save} />}
+  </div>;
+}
+
+/** A folder of its own for any platform, anywhere on the device, such as another drive or an SD card. */
+function InstallDirs({ f, platforms, save }: { f: Folders; platforms: string[]; save: (n: Folders, msg?: string) => Promise<unknown> }) {
+  const dirs = f.dirs ?? {};
+  const free = platforms.filter((p) => !dirs[p]);
+  const [pick, setPick] = useState('');
+  const run = useAction();
+  const choose = (p: string) => run.do(async () => { const r = await native!.pickFolder!(`Choose where ${p} games go`); if (r) { await save({ ...f, dirs: { ...dirs, [p]: r } }, `${p} games go to ${r.label} now`); setPick(''); } });
+  return <div className="field installdirs"><span>Install folders by platform</span>
+    <small>Games for these platforms go straight to the folder you choose, instead of the download folder. {f.preset !== 'none' && 'The platform folder name above isn’t added.'}</small>
+    {Object.entries(dirs).sort(([a], [b]) => a.localeCompare(b)).map(([p, d]) => <div key={p} className="picked"><span><b>{p}</b><code>{d.label}</code></span>
+      <span className="btns"><button disabled={run.busy} onClick={() => choose(p)}>Change</button><button disabled={run.busy} onClick={() => { const n = { ...dirs }; delete n[p]; void save({ ...f, dirs: n }, `${p} games go to the download folder again`); }}>Remove</button></span></div>)}
+    {free.length > 0 && <div className="inline"><select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Platform"><option value="">Choose a platform</option>{free.map((p) => <option key={p}>{p}</option>)}</select>
+      <button disabled={!pick || run.busy} onClick={() => choose(pick)}>Choose its folder</button></div>}
   </div>;
 }
 
@@ -126,5 +143,6 @@ export async function startGame(g: { id: number; title: string; platform: string
   if (!native) return;
   const s = await native.settings().catch(() => null);
   const f = s?.folders ?? null;
-  return native.startDownload({ version_id: v.id, game_id: g.id, title: g.title, folder: folderFor(f, g.platform), flat: !!f?.flat && v.file_count === 1 });
+  const dir = f?.dirs?.[g.platform]?.root;
+  return native.startDownload({ version_id: v.id, game_id: g.id, title: g.title, dir, folder: dir ? '' : folderFor(f, g.platform), flat: !!f?.flat && v.file_count === 1 });
 }

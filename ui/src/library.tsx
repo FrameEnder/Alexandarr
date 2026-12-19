@@ -8,9 +8,22 @@ import type { Art, Collection, FullGame, Game, MarkKind, Mine, Shelf, Trailer, T
 // ---- Games on this device ----
 
 /** The finished download of a game on this device, if the app has one. */
-export function useLocal(gameId: number | undefined): Transfer | undefined {
+export function useLocal(gameId: number | undefined): Transfer | undefined { return useLocalAll(gameId)[0]; }
+/** Every place a game is on this device: downloads, and copies found by a search. */
+export function useLocalAll(gameId: number | undefined, versionId?: number): Transfer[] {
   const { transfers } = useApp();
-  return native && gameId ? transfers.find((t) => t.dir === 'down' && t.state === 'done' && t.game_id === gameId) : undefined;
+  return native && gameId ? transfers.filter((t) => t.dir === 'down' && t.state === 'done' && t.game_id === gameId && (versionId === undefined || t.version_id === versionId)) : [];
+}
+
+/** Where a game is on this device. Copies found by a search can be forgotten without deleting them. */
+export function OnHere({ list }: { list: Transfer[] }) {
+  const run = useAction();
+  if (!list.length) return null;
+  const here = native?.platform === 'android' ? 'device' : 'computer';
+  const acts = (t: Transfer) => <>{' '}<DeleteLocal t={t} className="link" />{t.linked && <button className="link" disabled={run.busy} onClick={() => run.do(() => mover.transferAction(t.id, 'remove'), 'Forgotten. The files are still there.')}>Forget</button>}</>;
+  if (list.length === 1) return <p className="onhere"><Icon n="check" s={16} />On this {here}{list[0].path ? `, in ${list[0].path}` : ''}.{acts(list[0])}</p>;
+  return <div className="onhere"><p><Icon n="check" s={16} />On this {here} in {list.length} places:</p>
+    <ul>{list.map((t) => <li key={t.id}><code>{t.path ?? t.title}</code>{acts(t)}</li>)}</ul></div>;
 }
 
 /** Deletes a downloaded game's files from this device. The game stays on the server. */
@@ -191,6 +204,7 @@ function PlayBar({ g }: { g: FullGame }) {
 function GameView({ id, reload }: { id: number; reload: () => void }) {
   const { data: g, error, set } = useGet<FullGame>(`/games/${id}`);
   const local = useLocal(id);
+  const allHere = useLocalAll(id);
   const { data: cols, reload: reCols } = useGet<Collection[]>('/collections');
   const [making, make] = useState(false);
   const run = useAction();
@@ -218,7 +232,7 @@ function GameView({ id, reload }: { id: number; reload: () => void }) {
       </span>
     </div>
     <div className="lib-check"><CheckBadge c={v?.check} /></div>
-    {local && <p className="onhere"><Icon n="check" s={16} />{local.path ? `In ${local.path}` : 'Downloaded to this device'}. <DeleteLocal t={local} className="link" /></p>}
+    <OnHere list={allHere} />
     <div className="lib-cols">
       <div>
         {g.short_description && <section><h2 className="sec">About</h2><p>{g.short_description}</p><p><A to={`/game/${g.id}`}>Store page, trailers and full description</A></p></section>}

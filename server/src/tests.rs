@@ -503,3 +503,23 @@ async fn cloud_saves_keep_revisions_and_catch_conflicts() {
     assert_eq!(t.j("DELETE", &format!("/saves/{id}"), &sam, Value::Null).await.0, 200);
     assert!(!t.dir.join("data/saves").join(id.to_string()).exists());
 }
+
+#[tokio::test]
+async fn fingerprints_let_devices_find_games() {
+    let mut t = start();
+    let a = t.user("root", "admin");
+    let c = files::CHUNK as usize;
+    let rom: Vec<u8> = (0..c + 500).map(|i| (i * 7 % 253) as u8).collect();
+    let g = t.upload(&a, "Pocket Comet", &[("Pocket Comet (Europe).gba", rom.clone()), ("empty.txt", vec![])]).await;
+    let (s, f) = t.j("GET", "/library/fingerprints", &a, Value::Null).await;
+    assert_eq!(s, 200, "{f}");
+    let files = f["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "empty files are left out");
+    let parts: Vec<[u8; 32]> = rom.chunks(c).map(files::sha256).collect();
+    assert_eq!(files[0]["s"], json!(rom.len()));
+    assert_eq!(files[0]["f"], json!(crate::auth::hex(&parts[0])));
+    assert_eq!(files[0]["w"], json!(crate::auth::hex(&files::sha256(&parts.concat()))));
+    let v = files[0]["v"].as_i64().unwrap();
+    assert_eq!(f["versions"][v.to_string()]["game_id"], json!(g));
+    assert_eq!(f["chunk"], json!(c));
+}

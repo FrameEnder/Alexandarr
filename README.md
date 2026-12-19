@@ -93,6 +93,14 @@ With a RetroAchievements web API key under **Admin, Settings**, games show their
 
 In the apps, **Account, This device, Folders by platform** sorts downloads into a folder per platform: ES-DE, EmuDeck and RetroDECK names (gba, snes, psx), Batocera, Knulli and ROCKNIX names, full platform names, or your own. A game that is a single file goes straight into its platform folder, as front ends expect, so pointing ES-DE at the download folder is all it takes.
 
+### Install folders by platform
+
+Under **Account → This device → Install folders by platform** you can give any platform a folder of its own anywhere on the device, such as another drive or an SD card. Games for that platform download straight into it instead of the download folder.
+
+### Games already here
+
+**Account → This device → Games already here** looks through a folder, or on the desktop app through the whole computer (home folder, other drives and mounted disks), for copies of the server's games. They're found by checksum, whatever they're called: single files, whole game folders, and ROMs that the server keeps inside an archive. Only files the same size as one on the server get read, and only past the first 8 MB when that part matches, so even a big drive goes quickly. Pick which ones to mark as installed. A game found in more than one place is listed with each place, and its library page shows them all. Each can be deleted, or forgotten while leaving the files alone. You can also have the app look in your chosen folders and install folders each time it starts.
+
 ## Cloud saves
 
 The desktop and Android apps keep game saves on the server and bring them back on your other devices. Set it up under **Account → Cloud saves** on each device:

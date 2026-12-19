@@ -8,6 +8,7 @@ const { Worker } = require('node:worker_threads');
 const http = require('./net');
 const update = require('./update');
 const saves = require('./saves');
+const { scan } = require('./scan');
 const { scan, subfolder } = require('./transfers');
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -47,6 +48,7 @@ function startWorker() {
 
 // ---- What the page may ask for ----
 const picks = new Map();
+let scanning = null;
 // Save folders are read and written only once the person has chosen them.
 const ludDir = () => path.join(app.getPath('userData'), 'ludusavi');
 const allow = (root) => { const r = path.resolve(String(root)); cfg.saveRoots = [...new Set([...(cfg.saveRoots ?? []), r])]; save(); return { root: r, label: r }; };
@@ -94,7 +96,7 @@ const api = {
   // folder: a subfolder of the download folder, such as the platform's folder for ES-DE. flat: a single-file
   // game goes straight into it instead of into a folder of its own.
   startDownload: (o) => engine('download', { server: cfg.current, version_id: Number(o.version_id), game_id: Number(o.game_id), title: String(o.title),
-    target: subfolder(cfg.downloadDir, o.folder), flat: !!o.flat }),
+    target: o.dir ? allowed(o.dir) : subfolder(cfg.downloadDir, o.folder), flat: !!o.flat }),
   transfers: () => view(transfers),
   async transferAction(id, action) {
     if (action !== 'open') return engine('act', id, action);
@@ -136,6 +138,17 @@ const api = {
     const r = await dialog.showOpenDialog(win, { title: String(title || 'Choose a save folder'), properties: ['openDirectory', 'createDirectory', 'showHiddenFiles'] });
     return r.canceled || !r.filePaths[0] ? null : allow(r.filePaths[0]);
   },
+  pickFolder(title) { return api.pickSaveFolder(title); },
+  async scanFiles(job) {
+    scanning?.abort();
+    const a = (scanning = new AbortController());
+    try {
+      const roots = job.roots === 'computer' ? 'computer' : (job.roots ?? []).map(allowed);
+      return await scan({ roots, chunk: Number(job.chunk), sizes: job.sizes ?? [], inner: job.inner ?? [] }, (p) => win?.webContents.send('scan', p), a.signal);
+    } finally { if (scanning === a) scanning = null; }
+  },
+  cancelScan() { scanning?.abort(); },
+  linkLocal: (list) => engine('link', list.map((o) => ({ ...o, server: cfg.current }))),
   saveFolderHints: (paths) => saves.existing((paths ?? []).map(String)),
   useSaveFolder(p) { const [r] = saves.existing([String(p)]); if (!r) throw new Error("That folder isn't on this computer."); return allow(r); },
   saveList: (roots) => saves.list(roots.map((x) => ({ key: String(x.key ?? ''), root: allowed(x.root), match: x.match ? String(x.match) : null }))),

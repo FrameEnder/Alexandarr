@@ -31,6 +31,8 @@ export type TransferState = 'queued' | 'scanning' | 'running' | 'paused' | 'fini
 export interface Transfer {
   id: string; dir: 'up' | 'down'; title: string; size: number; done: number; rate: number; state: TransferState; error?: string;
   game_id?: number; version_id?: number; path?: string; at: number;
+  /** Found already on the device by a scan, not downloaded by the app. */
+  linked?: boolean;
 }
 export interface Picked { token: string; name: string; kind: 'file' | 'folder'; files: number; size: number; /** Folder it was found in, below the chosen one. */ dir: string }
 /** files: any number of files. folder: one game folder. each: a folder whose files are separate games. */
@@ -69,7 +71,7 @@ export interface Native extends Mover {
   useServer(id: string | null): Promise<void>;
   forgetServer(id: string): Promise<void>;
   /** folder: a subfolder of the download folder. flat: a one-file game goes straight into it. */
-  startDownload(o: { version_id: number; game_id: number; title: string; folder?: string; flat?: boolean }): Promise<string>;
+  startDownload(o: { version_id: number; game_id: number; title: string; folder?: string; flat?: boolean; /** A chosen install folder, used instead of the download folder. */ dir?: string }): Promise<string>;
   settings(): Promise<ClientSettings>;
   setSettings(s: Partial<ClientSettings>): Promise<ClientSettings>;
   pickDownloadDir(): Promise<ClientSettings>;
@@ -86,6 +88,14 @@ export interface Native extends Mover {
   saveList?(roots: { key: string; root: string; match: string | null }[]): Promise<import('./savesync').LocalFile[]>;
   saveRead?(root: string, rel: string): Promise<string>;
   saveWrite?(root: string, rel: string, data: string): Promise<void>;
+  /** A folder for downloads or scanning, which the app may then use. */
+  pickFolder?(title?: string): Promise<{ root: string; label: string } | null>;
+  /** Looks through folders ('computer' on desktop for the usual places) for files with these sizes and first chunks. */
+  scanFiles?(job: { roots: string[] | 'computer' } & import('./scanmatch').Probe): Promise<import('./scanmatch').Found[]>;
+  cancelScan?(): Promise<void>;
+  onScan?(cb: (p: { files: number; found: number; at: string }) => void): () => void;
+  /** Marks found games as installed at their paths. */
+  linkLocal?(list: { version_id: number; game_id: number; title: string; size: number; path: string; label: string }[]): Promise<string[]>;
   /** Desktop: PC game saves through Ludusavi. */
   ludusavi?(op: 'find' | 'list' | 'backup' | 'restore' | 'done', name?: string, files?: { path: string; data: string }[]): Promise<any>;
 }

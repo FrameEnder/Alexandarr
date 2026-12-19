@@ -105,7 +105,7 @@ class Engine extends EventEmitter {
   }
 
   list() {
-    return [...this.jobs.values()].sort((a, b) => b.at - a.at).map(({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server }) => ({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server }));
+    return [...this.jobs.values()].sort((a, b) => b.at - a.at).map(({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server, linked }) => ({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server, linked }));
   }
   changed(now) {
     if (this.timer && !now) return;
@@ -134,6 +134,21 @@ class Engine extends EventEmitter {
     const same = [...this.jobs.values()].find((j) => j.dir === 'down' && j.server === server && j.version_id === version_id && j.state !== 'done');
     if (same) { this.act(same.id, 'resume'); return same.id; }
     return this.add({ dir: 'down', server, version_id, game_id, title, target, flat: !!flat, size: 0 });
+  }
+
+  /** Marks games found on this computer as installed there, as if they had been downloaded. */
+  link(list) {
+    const at = Date.now() / 1000, ids = [];
+    for (const o of list) {
+      const p = path.resolve(String(o.path));
+      const same = [...this.jobs.values()].find((j) => j.dir === 'down' && j.state === 'done' && j.server === o.server && j.version_id === o.version_id && j.path && path.resolve(j.path) === p);
+      if (same) { ids.push(same.id); continue; }
+      const j = { id: crypto.randomUUID(), dir: 'down', server: o.server, version_id: Number(o.version_id), game_id: Number(o.game_id), title: String(o.title),
+        size: Number(o.size) || 0, done: Number(o.size) || 0, rate: 0, state: 'done', at: at + ids.length / 1e5, path: p, target: path.dirname(p), linked: true };
+      this.jobs.set(j.id, j); this.save(j); ids.push(j.id);
+    }
+    this.changed(true);
+    return ids;
   }
 
   /** One download and one upload at a time: each already uses every connection it can. */

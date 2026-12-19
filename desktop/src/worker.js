@@ -14,7 +14,7 @@ parentPort.on('message', async ({ id, fn, args }) => {
     else if (fn === 'connections') engine.connections = args[0];
     else if (fn === 'next') engine.next();
     else if (fn === 'stop') for (const j of engine.jobs.values()) { if (j.abort) { j.abort.abort(); } }
-    else if (['uploadAll', 'download', 'act', 'list'].includes(fn)) v = await engine[fn](...args);
+    else if (['uploadAll', 'download', 'act', 'list', 'link'].includes(fn)) v = await engine[fn](...args);
     parentPort.postMessage({ id, v });
   } catch (e) { parentPort.postMessage({ id, error: e.message }); }
 });

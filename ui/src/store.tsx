@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, api, bytes, count, date, img, native, useGet } from './api';
 import { Achievements, CheckBadge, startGame } from './retro';
 import { A, Confirm, Dialog, Empty, Ext, Field, go, Icon, Loading, Md, Menu, mover, searchTo, useAction, useApp, useRoute, Wide } from './kit';
-import { DeleteLocal, MarkBar, Player, SaveShelf, TrailerThumb } from './library';
+import { MarkBar, OnHere, Player, SaveShelf, TrailerThumb } from './library';
 import type { Count, FullGame, Game, Home, Page, Trailer, Version } from './types';
 
 const Tags = ({ list, n = 5 }: { list: string[]; n?: number }) => <span className="tags">{list.slice(0, n).map((t) => <A key={t} to={searchTo({ tags: t })}>{t}</A>)}</span>;
@@ -228,11 +228,12 @@ function Get({ g }: { g: FullGame }) {
   const v: Version | undefined = g.versions.find((x) => x.id === vid) ?? g.versions[0];
   if (!v) return <section className="get"><div><h2>{g.title}</h2><p>This listing has no files.</p></div></section>;
   const t = transfers.find((x) => x.dir === 'down' && x.version_id === v.id && x.state !== 'error');
+  const here = transfers.filter((x) => x.dir === 'down' && x.version_id === v.id && x.state === 'done');
   const start = () => native ? run.do(() => startGame(g, v)) : v.file_count === 1 && v.kind === 'file' ? (location.href = `/api/v1/versions/${v.id}/files/0`) : setWeb(true);
   return <section className="get">
     <div><h2>Download {g.title}</h2>
       <CheckBadge c={v?.check} />
-      {t?.state === 'done' && native && <p className="onhere"><Icon n="check" s={16} />On this {native.platform === 'android' ? 'device' : 'computer'}{t.path && `, in ${t.path}`}. <DeleteLocal t={t} className="link" /></p>}
+      <OnHere list={here} />
       {g.versions.length > 1 ? <label>Version <select value={v.id} onChange={(e) => set(+e.target.value)}>{g.versions.map((x) => <option key={x.id} value={x.id}>{x.label} ({bytes(x.size)})</option>)}</select></label> : <p>{v.label}</p>}
       <p className="soft">{v.kind === 'folder' ? `Folder with ${count(v.file_count, 'file')}` : v.name}. Uploaded {ago(v.created_at).toLowerCase()}{v.uploader && ` by ${v.uploader}`}.</p></div>
     <div className="buy"><span>{bytes(v.size)}</span>

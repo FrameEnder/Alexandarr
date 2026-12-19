@@ -4,6 +4,7 @@ import { A, Confirm, Copy, Dialog, Empty, Field, Loading, Menu, useAction, useAp
 import { reasonName } from './store';
 import { ControllerSettings } from './controller';
 import { CloudSaves } from './cloud';
+import { FindInstalled } from './found';
 import { DumpsAdmin, FolderSettings, RaAccount } from './retro';
 import type { ClientSettings, Role, UpdateInfo } from './types';
 
@@ -128,6 +129,7 @@ function Device() {
   return <><h2 className="sec">This device</h2><div className="panel stack">
     <div className="field"><span>Download folder</span><div className="picked"><code>{s.downloadDir || 'Not chosen yet'}</code><button onClick={() => run.do(async () => set(await native!.pickDownloadDir()))}>Change</button></div></div>
     <FolderSettings s={s} set={set} />
+    {native?.scanFiles && <FindInstalled s={s} set={set} />}
     <Field label="Connections per transfer" hint="More can be faster on quick networks. 6 suits most."><input type="number" min={1} max={16} value={s.connections} onChange={(e) => { const n = Math.max(1, Math.min(16, +e.target.value || 1)); set({ ...s, connections: n }); void native!.setSettings({ connections: n }); }} /></Field></div>
     <h2 className="sec">Updates</h2><div className="panel stack">
       <form className="field" onSubmit={(e) => { e.preventDefault(); void save({ updateRepo: repo }, 'Update source saved'); }}><span>Update from this repository</span><div className="inline"><input value={repo} onChange={(e) => setRepo(e.target.value)} aria-label="Update repository" /><button disabled={repo === s.updateRepo || run.busy}>Save</button>{s.updateRepo !== std && <button type="button" onClick={() => save({ updateRepo: std }, 'Back to the standard repository')}>Reset</button>}</div><small>Any GitHub, Gitea or Forgejo repository that publishes releases of this app. Updates run with your permissions, so use only one you trust.</small></form>

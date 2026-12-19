@@ -136,6 +136,7 @@ pub fn router(app: App) -> Router {
         .route("/recommendations", get(recommend::list))
         .route("/library", get(library::summary))
         .route("/library/games", get(library::games))
+        .route("/library/fingerprints", get(library::fingerprints))
         .route("/library/{name}", get(library::section))
         .route("/collections", get(library::list_collections).post(library::create_collection))
         .route("/collections/{id}", get(library::get_collection).patch(library::rename_collection).delete(library::delete_collection))

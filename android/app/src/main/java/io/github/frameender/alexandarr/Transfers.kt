@@ -51,7 +51,7 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
     fun active() = jobs.values.filter { it.state in LIVE }
     fun list(current: String?): JSONArray = JSONArray(jobs.values.sortedByDescending { it.j.getDouble("at") }.map { b ->
         JSONObject().also { o ->
-            for (k in listOf("id", "dir", "title", "size", "state", "error", "path", "at")) if (b.j.has(k)) o.put(k, b.j.get(k))
+            for (k in listOf("id", "dir", "title", "size", "state", "error", "path", "at", "linked")) if (b.j.has(k)) o.put(k, b.j.get(k))
             if (b.j.getString("server") == current) for (k in listOf("game_id", "version_id")) if (b.j.has(k)) o.put(k, b.j.get(k))
             o.put("done", b.done.get()).put("rate", b.rate.toLong())
         }
@@ -82,6 +82,19 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
     fun download(server: String, version: Long, game: Long, title: String, target: String, flat: Boolean = false): String {
         jobs.values.firstOrNull { !it.up && it.j.getString("server") == server && it.j.getLong("version_id") == version && it.state != "done" }?.let { resume(it.id); return it.id }
         return add(JSONObject().put("dir", "down").put("server", server).put("version_id", version).put("game_id", game).put("title", title).put("target", target).put("flat", flat).put("size", 0))
+    }
+
+    /** Marks games found on this device as installed there, as if they had been downloaded. ref is the file or folder. */
+    fun link(server: String, list: List<JSONObject>): List<String> {
+        val at = System.currentTimeMillis() / 1000.0
+        val ids = list.mapIndexed { i, o ->
+            jobs.values.firstOrNull { !it.up && it.state == "done" && it.j.getString("server") == server && it.j.optLong("version_id") == o.getLong("version_id") && it.j.optString("final") == o.getString("ref") }?.id
+                ?: Job(JSONObject().put("id", UUID.randomUUID().toString()).put("dir", "down").put("server", server).put("version_id", o.getLong("version_id")).put("game_id", o.getLong("game_id"))
+                    .put("title", o.getString("title")).put("size", o.optLong("size")).put("state", "done").put("at", at + i / 1e5).put("path", o.getString("label")).put("final", o.getString("ref")).put("linked", true))
+                    .also { it.done.set(o.optLong("size")); jobs[it.id] = it; save(it) }.id
+        }
+        changed()
+        return ids
     }
 
     private val tries = java.util.concurrent.atomic.AtomicInteger()
