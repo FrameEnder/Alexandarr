@@ -105,6 +105,8 @@ The app also looks at the download folder for platform folders that are already 
 
 ### Settings on the lower screen (AYN Thor and other dual-screen devices)
 
+The lower screen has its own library too: your games, what's on the device, favorites, played, downloaded, each collection, everything, and not interested, as chips above the covers, sorted by recent or A to Z. A tick marks games on the device. Opening a game shows the same things as the full library: verified-dump badge, where it is on the device (with delete and forget), favorite, played and collections, achievements and cloud saves.
+
 Start, or tapping Settings, opens every setting on the lower screen, in sections: Screens, This device, Cloud saves, Account, and Server for admins. LB and RB switch sections; for admins, LT and RT move between the server pages.
 
 ## Cloud saves

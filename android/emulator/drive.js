@@ -103,6 +103,10 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await bottom.waitForSelector('.ds-body .installdirs'); fs.writeFileSync('out/9b_settings_device.png', await bottom.screenshot());
     console.log('settings sections switch with RB:', section);
     key('BUTTON_B'); await wait(500); if (await bottom.$('.ds-menu[open]')) throw new Error('B did not close the settings');
+    // RB from Featured goes to the library, with its groups as chips.
+    key('BUTTON_R1'); await bottom.waitForSelector('.ds-lib .ds-chips');
+    fs.writeFileSync('out/9c_library.png', await bottom.screenshot());
+    console.log('lower-screen library:', await bottom.$eval('.ds-count', (e) => e.textContent));
     key('BUTTON_A'); await bottom.waitForSelector('.ds-open'); await top.waitForSelector('.duo-body'); await wait(800);
     await snap('9_upper'); fs.writeFileSync('out/9_lower.png', await bottom.screenshot());
     key('BUTTON_B'); await bottom.waitForSelector('.ds-grid');

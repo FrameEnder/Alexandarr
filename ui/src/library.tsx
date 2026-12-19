@@ -107,8 +107,10 @@ export function MarkBar({ g, set }: { g: FullGame; set: (m: Mine) => void }) {
 
 // ---- Library, laid out like Steam's: a list of your games on the left, the chosen one on the right ----
 
-interface LibGame { id: number; title: string; platform: string; art: Art; favorite: boolean; played: boolean; ignored: boolean; downloaded_at: number | null; collections: number[]; viewed_at: number | null; size: number }
-interface LibData { games: LibGame[]; collections: { id: number; name: string }[] }
+/** In your library: marked, downloaded, in a collection, or on this device. */
+export const isMine = (g: LibGame, here: Map<number, unknown>) => g.favorite || g.played || g.ignored || !!g.downloaded_at || g.collections.length > 0 || here.has(g.id);
+export interface LibGame { id: number; title: string; platform: string; art: Art; favorite: boolean; played: boolean; ignored: boolean; downloaded_at: number | null; collections: number[]; viewed_at: number | null; size: number }
+export interface LibData { games: LibGame[]; collections: { id: number; name: string }[] }
 type Filter = 'mine' | 'all' | 'device' | 'downloaded' | 'favorite' | 'played' | 'hidden';
 const FILTERS: [Filter, string][] = [['mine', 'Your games'], ['all', 'Everything in the archive'], ['device', 'On this device'], ['downloaded', 'Downloaded'], ['favorite', 'Favorites'], ['played', 'Played'], ['hidden', 'Not interested']];
 
@@ -127,7 +129,7 @@ function Side({ data, at, local, reload, filter, setFilter, q, setQ }: { data: L
   const [making, make] = useState(false);
   const has = (g: LibGame) => (native ? local.has(g.id) : !!g.downloaded_at);
   const words = q.trim().toLowerCase();
-  const shown = data.games.filter((g) => (filter === 'hidden' ? g.ignored : !g.ignored)
+  const shown = data.games.filter((g) => (filter === 'hidden' ? g.ignored : !g.ignored) && (filter !== 'mine' || isMine(g, local))
     && (filter !== 'device' || local.has(g.id)) && (filter !== 'downloaded' || !!g.downloaded_at) && (filter !== 'favorite' || g.favorite) && (filter !== 'played' || g.played)
     && (!words || g.title.toLowerCase().includes(words)));
   const groups: [string, string, LibGame[]][] = [['fav', 'Favorites', shown.filter((g) => g.favorite)],
@@ -270,7 +272,8 @@ export function LibraryPage({ seg }: { seg: string[] }) {
   const { transfers } = useApp();
   const [filter, setFilter] = stored<Filter>('alx.libfilter', 'mine');
   const [q, setQ] = useState('');
-  const { data, error, reload } = useGet<LibData>(`/library/games${filter === 'all' ? '?all=true' : ''}`);
+  // The apps load everything, since games found on the device count as yours even if never downloaded here.
+  const { data, error, reload } = useGet<LibData>(`/library/games${filter === 'all' || native ? '?all=true' : ''}`);
   const local = useMemo(() => new Map(native ? transfers.filter((t) => t.dir === 'down' && t.state === 'done' && t.game_id).map((t) => [t.game_id!, t]) : []), [transfers]);
   const game = seg[0] === 'game' ? Number(seg[1]) : null;
   const coll = seg[0] === 'collection' ? Number(seg[1]) : null;

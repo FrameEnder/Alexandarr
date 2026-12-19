@@ -50,7 +50,7 @@ export function GameSaves({ g }: { g: FullGame }) {
   return <section className="saves"><h2 className="sec">Cloud saves</h2>
     <div className="panel stack">
       <p>{set?.head ? <>{where(set)}. {count(set.files, 'file')}, {bytes(set.size)}.</> : 'No saves in the cloud for this game yet.'}</p>
-      {canSync() && (none ? <p className="soft">Choose where your emulators keep saves, and they’re kept in the cloud from then on. <A to="/account">Set up cloud saves</A></p>
+      {canSync() && (none ? <p className="soft">Choose where your emulators keep saves, and they’re kept in the cloud from then on. {native?.screen === 'bottom' ? 'Set it up in Settings, under Cloud saves.' : <A to="/account">Set up cloud saves</A>}</p>
         : st?.state === 'conflict' ? <div className="note warn stack"><p>{st.message} Which should this device keep?</p><div className="btns">
             <button disabled={run.busy} onClick={() => run.do(async () => { await resolve(key, 'mine'); await reload(); }, 'This device’s saves are now in the cloud')}>Keep this device’s</button>
             <button disabled={run.busy} onClick={() => run.do(async () => { await resolve(key, 'cloud'); await reload(); }, 'The cloud’s saves are on this device. Its old ones are kept as an earlier save.')}>Use the cloud’s</button></div></div>

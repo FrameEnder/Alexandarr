@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { bytes, date, img, native, useGet } from './api';
-import { startGame } from './retro';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { bytes, count, date, img, native, useGet } from './api';
 import { Cover, Field, Icon, Md, mover, useAction, useApp, useRoute, Wide } from './kit';
 import { focus, focusFirst, forceOn, onPad, onStick, setMode, usePad, usePadMode, type Mode } from './pad';
-import { Player } from './library';
+import { isMine, MarkBar, OnHere, Player, type LibData, type LibGame } from './library';
+import { Achievements, CheckBadge, startGame } from './retro';
+import { GameSaves } from './cloud';
 import { AccountPage, AdminPage, Device } from './admin';
 import { CloudSaves } from './cloud';
 import type { ClientSettings, FullGame, Game, Home, Page, Transfer } from './types';
@@ -105,7 +106,7 @@ function Showcase({ id, pre, open, body }: { id: number; pre: Game | null; open:
   </div>;
 }
 
-const TABS = [['featured', 'Featured'], ['foryou', 'For you'], ['new', 'New'], ['favorites', 'Favorites'], ['top', 'Top rated'], ['search', 'Search'], ['downloads', 'Downloads']] as const;
+const TABS = [['featured', 'Featured'], ['library', 'Library'], ['foryou', 'For you'], ['new', 'New'], ['favorites', 'Favorites'], ['top', 'Top rated'], ['search', 'Search'], ['downloads', 'Downloads']] as const;
 type Tab = (typeof TABS)[number][0];
 
 const SIZES = [2, 3, 4, 5, 6];
@@ -145,7 +146,7 @@ export function DualBottom() {
   const grid = { pick, tile, cur, seen };
   return <div className="ds" style={{ ['--cols' as string]: cols }}>
     <header className="ds-tabs" role="tablist"><K>LB</K>{TABS.map(([k, n]) => <button key={k} role="tab" tabIndex={-1} aria-selected={k === tab} onClick={() => { show(null); setTab(k); }}>{n}</button>)}<K>RB</K></header>
-    <div className="ds-main">{open !== null ? <DsGame id={open} back={() => show(null)} /> : tab === 'downloads' ? <DsDownloads /> : tab === 'search' ? <DsSearch {...grid} /> : <DsList key={tab} tab={tab} {...grid} />}</div>
+    <div className="ds-main">{open !== null ? <DsGame id={open} back={() => show(null)} /> : tab === 'downloads' ? <DsDownloads /> : tab === 'search' ? <DsSearch {...grid} /> : tab === 'library' ? <DsLibrary {...grid} /> : <DsList key={tab} tab={tab} {...grid} />}</div>
     <footer className="ds-hints"><Hint k={['A']}>{open !== null ? 'Select' : 'Open'}</Hint><Hint k={['B']}>Back</Hint>{open !== null ? <Hint k={['X']}>Download</Hint> : <Hint k={['LT', 'RT']}>Zoom</Hint>}<Hint k={['Y']}>Search</Hint><button className="ds-hintbtn" tabIndex={-1} onClick={() => setMenu(true)}><Hint k={['Start']}>Settings</Hint></button></footer>
     {menu && <DsSettings cols={cols} zoom={zoom} onClose={() => setMenu(false)} />}
   </div>;
@@ -153,7 +154,7 @@ export function DualBottom() {
 
 type GridProps = { pick: (id: number) => void; tile: (id: number) => void; cur: number | null; seen: (l: Game[]) => void };
 
-function Grid({ games, pick, tile, cur, seen, empty }: GridProps & { games: Game[]; empty: string }) {
+function Grid({ games, pick, tile, cur, seen, empty, here }: GridProps & { games: Game[]; empty: string; here?: Set<number> }) {
   const r = useRef<HTMLDivElement>(null);
   // A tap first chooses a game and a second tap opens it. Focus arrives before the click, so remember
   // whether it was already chosen when the finger went down.
@@ -162,7 +163,7 @@ function Grid({ games, pick, tile, cur, seen, empty }: GridProps & { games: Game
   useEffect(() => { const a = document.activeElement; if (!a || a === document.body || !document.contains(a)) focusFirst(r.current ?? undefined); }, [games]);
   if (!games.length) return <p className="ds-empty">{empty}</p>;
   // The chosen tile is marked by state as well as focus, so it shows after a tap too.
-  return <div className="ds-grid" ref={r}>{games.map((g) => <button key={g.id} className={`ds-tile${g.id === cur ? ' on' : ''}`} data-id={g.id} onPointerDown={() => { was.current = cur === g.id; }} onFocus={() => pick(g.id)} onClick={() => { if (was.current === false) pick(g.id); else tile(g.id); was.current = null; }}><Cover g={g} w={240} /><span>{g.title}</span></button>)}</div>;
+  return <div className="ds-grid" ref={r}>{games.map((g) => <button key={g.id} className={`ds-tile${g.id === cur ? ' on' : ''}`} data-id={g.id} onPointerDown={() => { was.current = cur === g.id; }} onFocus={() => pick(g.id)} onClick={() => { if (was.current === false) pick(g.id); else tile(g.id); was.current = null; }}><Cover g={g} w={240} />{here?.has(g.id) && <i className="ds-here" aria-label="On this device"><Icon n="check" s={14} /></i>}<span>{g.title}</span></button>)}</div>;
 }
 
 function DsList({ tab, ...grid }: GridProps & { tab: Tab }) {
@@ -194,6 +195,32 @@ function DsList({ tab, ...grid }: GridProps & { tab: Tab }) {
   return <Grid games={games} {...grid} empty={tab === 'favorites' ? 'No favorites yet. Open a game on a computer or phone and add it to your favorites.' : 'The archive is empty. Upload games from the app on a computer or phone.'} />;
 }
 
+/** Your library on the lower screen: the same groups as the full library, as chips above the covers. */
+function DsLibrary(grid: GridProps) {
+  const { transfers } = useApp();
+  const keep = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private */ } };
+  const [f, setF] = useState(() => { try { return localStorage.getItem('alx.dslib') || 'mine'; } catch { return 'mine'; } });
+  const [sort, setSort] = useState(() => { try { return localStorage.getItem('alx.dslibsort') || 'recent'; } catch { return 'recent'; } });
+  const { data, error, reload } = useGet<LibData>('/library/games?all=true');
+  const here = useMemo(() => new Map(transfers.filter((t) => t.dir === 'down' && t.state === 'done' && t.game_id).map((t) => [t.game_id!, t])), [transfers]);
+  if (!data) return error ? <div className="ds-empty"><p>{error}</p><button onClick={() => void reload()}>Try again</button></div> : <div className="loading" />;
+  const device = native?.platform === 'android' ? 'On this device' : 'On this computer';
+  const chips: [string, string][] = [['mine', 'Your games'], ...(native ? [['device', device] as [string, string]] : []), ['favorite', 'Favorites'], ['played', 'Played'], ['downloaded', 'Downloaded'],
+    ...data.collections.map((c) => [`c${c.id}`, c.name] as [string, string]), ['all', 'Everything'], ['hidden', 'Not interested']];
+  const on = chips.some(([k]) => k === f) ? f : 'mine';
+  const when = (g: LibGame) => Math.max(g.downloaded_at ?? 0, g.viewed_at ?? 0, here.get(g.id)?.at ?? 0);
+  let l = data.games.filter((g) => (on === 'hidden' ? g.ignored : !g.ignored) && (on !== 'mine' || isMine(g, here)) && (on !== 'device' || here.has(g.id)) && (on !== 'favorite' || g.favorite)
+    && (on !== 'played' || g.played) && (on !== 'downloaded' || !!g.downloaded_at) && (!on.startsWith('c') || g.collections.includes(+on.slice(1))));
+  if (sort === 'recent') l = [...l].sort((a, b) => when(b) - when(a) || a.title.localeCompare(b.title));
+  const empty = on === 'device' ? `Nothing ${device.toLowerCase()} yet. Download a game, or find the ones already here in Settings, This device.` : on === 'mine' ? 'Your library fills up as you download, favorite and play games.' : on === 'all' ? 'The archive is empty.' : 'No games here yet.';
+  return <div className="ds-lib">
+    <div className="ds-chips" role="tablist" aria-label="Show">{chips.map(([k, n]) => <button key={k} role="tab" aria-selected={k === on} onClick={() => { setF(k); keep('alx.dslib', k); }}>{n}</button>)}
+      <button className="ds-sort" onClick={() => { const n = sort === 'recent' ? 'az' : 'recent'; setSort(n); keep('alx.dslibsort', n); }}>{sort === 'recent' ? 'Recent first' : 'A to Z'}</button></div>
+    <p className="ds-count">{count(l.length, 'game')}</p>
+    <Grid games={l as unknown as Game[]} {...grid} seen={() => {}} here={new Set(here.keys())} empty={empty} />
+  </div>;
+}
+
 function DsSearch(grid: GridProps) {
   const [q, set] = useState('');
   const [ask, setAsk] = useState('');
@@ -204,24 +231,35 @@ function DsSearch(grid: GridProps) {
 }
 
 function DsGame({ id, back }: { id: number; back: () => void }) {
-  const { data: g } = useGet<FullGame>(`/games/${id}`);
+  const { data: g, set } = useGet<FullGame>(`/games/${id}`);
   const { transfers } = useApp();
   const [vid, setVid] = useState(0);
   const run = useAction();
   const v = g?.versions.find((x) => x.id === vid) ?? g?.versions[0];
-  const t = v && down(transfers, (x) => x.version_id === v.id);
+  const t = v && down(transfers, (x) => x.version_id === v.id && x.state !== 'done');
+  const here = transfers.filter((x) => x.dir === 'down' && x.state === 'done' && x.game_id === id);
   useEffect(() => { if (g) focus(document.querySelector<HTMLElement>('.ds-open [data-pad-x], .ds-open .act button')); }, [g?.id, !!t]);
   if (!g) return <div className="loading" />;
   const get = () => run.do(async () => { if (native) await startGame(g, v!); else location.href = `/api/v1/versions/${v!.id}/archive.zip`; });
+  const has = here.some((x) => x.version_id === v?.id);
   return <div className="ds-open"><Cover g={g} w={220} /><div>
     <h2>{g.title}</h2><p className="soft">{[g.platform, g.release_date.slice(0, 4), v ? bytes(v.size) : ''].filter(Boolean).join(', ')}</p>
     {g.versions.length > 1 && <Field label="Version"><select value={v?.id} onChange={(e) => setVid(+e.target.value)}>{g.versions.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></Field>}
+    <CheckBadge c={v?.check} />
     <div className="act">{!v ? <p>This listing has no files.</p>
-      : t?.state === 'done' ? <p className="ds-done"><Icon n="check" />Downloaded</p>
       : t ? <><div className="prog"><i style={{ width: `${pct(t)}%` }} /></div><button onClick={() => run.do(() => mover.transferAction(t.id, t.state === 'paused' ? 'resume' : 'pause'))}>{t.state === 'paused' ? 'Resume' : `Pause, ${pct(t)}%`}</button></>
-      : <button className="primary" data-pad-x disabled={run.busy} onClick={get}>Download</button>}
+      : has ? <p className="ds-done"><Icon n="check" />Downloaded</p>
+      : <button className="primary" data-pad-x disabled={run.busy} onClick={get}>{here.length ? 'Download this version' : 'Download'}</button>}
       <button onClick={back}>Back</button></div>
-  </div></div>;
+  </div>
+    <div className="ds-more">
+      <OnHere list={here} />
+      <MarkBar g={g} set={(mine) => set({ ...g, mine })} />
+      {g.short_description && <p className="soft">{g.short_description}</p>}
+      <Achievements g={g} />
+      <GameSaves g={g} />
+    </div>
+  </div>;
 }
 
 /** Start on the lower screen: settings that matter on a handheld. B or Start closes it. */
