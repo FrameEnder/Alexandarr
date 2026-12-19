@@ -144,7 +144,8 @@ class Engine extends EventEmitter {
       const same = [...this.jobs.values()].find((j) => j.dir === 'down' && j.state === 'done' && j.server === o.server && j.version_id === o.version_id && j.path && path.resolve(j.path) === p);
       if (same) { ids.push(same.id); continue; }
       const j = { id: crypto.randomUUID(), dir: 'down', server: o.server, version_id: Number(o.version_id), game_id: Number(o.game_id), title: String(o.title),
-        size: Number(o.size) || 0, done: Number(o.size) || 0, rate: 0, state: 'done', at: at + ids.length / 1e5, path: p, target: path.dirname(p), linked: true };
+        size: Number(o.size) || 0, done: Number(o.size) || 0, rate: 0, state: 'done', at: at + ids.length / 1e5, path: p, target: path.dirname(p), linked: true,
+        ...(Array.isArray(o.files) && o.files.length ? { files: o.files.map((f) => path.resolve(String(f))) } : {}) };
       this.jobs.set(j.id, j); this.save(j); ids.push(j.id);
     }
     this.changed(true);
@@ -211,9 +212,10 @@ class Engine extends EventEmitter {
     if (action === 'delete') {
       // Deletes a finished download's folder from this computer, and nothing outside the download folder.
       if (j.state !== 'done' || j.dir !== 'down') return this.actOne(id, 'cancel');
-      const target = path.resolve(j.target ?? ''), p = j.path && path.resolve(j.path);
-      if (!p || !j.target || !p.startsWith(target + path.sep)) throw new Error('This game is outside the download folder, so it was left alone.');
-      await fsp.rm(p, { recursive: true, force: true });
+      // A game placed loose in a platform folder deletes just its own files, never the folder or its neighbours.
+      const target = path.resolve(j.target ?? ''), list = (j.files?.length ? j.files : [j.path]).filter(Boolean).map((x) => path.resolve(x));
+      if (!list.length || !j.target || list.some((p) => !p.startsWith(target + path.sep))) throw new Error('This game is outside the download folder, so it was left alone.');
+      for (const p of list) await fsp.rm(p, { recursive: !j.files?.length, force: true });
       return this.actOne(id, 'remove');
     }
     if (action === 'cancel' || action === 'remove') {
@@ -414,21 +416,61 @@ class Engine extends EventEmitter {
       if ((await fsp.stat(f.full)).size !== f.size) throw new Error(`${f.path} has the wrong size on disk.`);
       if (f.exec && !WIN) await fsp.chmod(f.full, 0o755);
     }
-    if (j.flat && files.length === 1 && !m.dirs.length && !files[0].path.includes('/')) {
-      // A single-file game goes straight into the folder, as front ends like ES-DE expect.
-      const name = path.basename(files[0].full), ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
-      let final = path.join(j.target, name);
-      for (let i = 2; fs.existsSync(final); i++) final = path.join(j.target, `${stem} (${i})${ext}`);
-      await fsp.rename(files[0].full, final);
-      await fsp.rm(j.work, { recursive: true, force: true });
-      j.path = final; j.work = undefined; j.have = undefined;
-      return;
+    const plan = j.flat ? flatPlan(files) : null;
+    if (plan) {
+      // ROMs go straight into the platform folder, as front ends like ES-DE expect: no folder per game.
+      if (plan.keep.length === 1) {
+        const f = files[plan.keep[0]], name = path.basename(f.full), ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
+        let final = path.join(j.target, name);
+        for (let i = 2; fs.existsSync(final); i++) final = path.join(j.target, `${stem} (${i})${ext}`);
+        await fsp.rename(f.full, final);
+        await fsp.rm(j.work, { recursive: true, force: true });
+        j.path = final; j.files = [final]; j.work = undefined; j.have = undefined;
+        return;
+      }
+      // Several files (a .cue and its tracks, the discs of one game) refer to each other by name, so they can't
+      // be renamed. If any name is already taken there, the game keeps a folder of its own instead.
+      const taken = new Set((await fsp.readdir(j.target)).map((x) => x.toLowerCase()));
+      if (plan.keep.every((i) => !taken.has(path.basename(files[i].full).toLowerCase()))) {
+        const moved = [];
+        for (const i of plan.keep) { const to = path.join(j.target, path.basename(files[i].full)); await fsp.rename(files[i].full, to); moved.push(to); }
+        await fsp.rm(j.work, { recursive: true, force: true });
+        j.files = moved; j.path = moved[plan.keep.indexOf(plan.main)]; j.work = undefined; j.have = undefined;
+        return;
+      }
     }
     let final = j.final;
     for (let i = 2; fs.existsSync(final); i++) final = `${j.final} (${i})`;
     await fsp.rename(j.work, final);
     j.path = final; j.work = undefined; j.have = undefined;
   }
+}
+
+// Folders a game must keep: console dumps that are a folder tree, and PC games.
+const TREE_DIRS = new Set(['ps3_game', 'usrdir', 'sce_sys', 'sce_module', 'exefs', 'romfs', 'ps3_update']);
+const PROGRAM = new Set(['exe', 'dll', 'bat', 'cmd', 'sh', 'x86_64', 'x86', 'so', 'dylib', 'app', 'jar', 'appimage', 'msi', 'love']);
+// Files no front end or emulator needs, which only clutter a ROM folder and clash between games.
+const JUNK = new Set(['txt', 'nfo', 'diz', 'url', 'sfv', 'md5', 'sha1', 'sha256', 'db', 'lnk', 'htm', 'html', 'ds_store']);
+// The file a front end should list: a playlist or a disc's index before the data it points to.
+const MAIN = ['m3u', 'cue', 'gdi', 'ccd', 'mds', 'toc', 'chd', 'rvz', 'cso', 'iso'];
+/**
+ * Whether a game's files can go loose into a platform folder, and which of them. Null when the game needs its
+ * own folder: a PC game, a console dump that is a folder tree, two files with the same name, or nothing to keep.
+ */
+function flatPlan(files) {
+  const ext = (p) => (/\.([^./]+)$/.exec(p)?.[1] ?? '').toLowerCase();
+  const segs = files.map((f) => f.path.toLowerCase().split('/'));
+  if (segs.some((s) => s.slice(0, -1).some((d) => TREE_DIRS.has(d)))) return null;
+  const top = new Set(segs.filter((s) => s.length > 1).map((s) => s[s.length - 2]));
+  if (top.has('code') && top.has('content') && top.has('meta')) return null; // Wii U
+  if (files.some((f) => PROGRAM.has(ext(f.path)))) return null;
+  const keep = files.map((f, i) => i).filter((i) => { const n = files[i].path.split('/').pop(); return !JUNK.has(ext(n)) && !n.startsWith('.') && n.toLowerCase() !== 'thumbs.db'; });
+  if (!keep.length || keep.length > 200) return null;
+  const names = new Set(keep.map((i) => files[i].path.split('/').pop().toLowerCase()));
+  if (names.size !== keep.length) return null;
+  const rank = (i) => { const r = MAIN.indexOf(ext(files[i].path)); return r < 0 ? MAIN.length : r; };
+  const main = [...keep].sort((a, b) => rank(a) - rank(b) || files[b].size - files[a].size)[0];
+  return { keep, main };
 }
 
 /** Streams a buffer in slices, so progress follows the network and not the disk. */
@@ -465,4 +507,4 @@ function explain(e) {
   }
 }
 
-module.exports = { Engine, scan, safePath, folderName, subfolder };
+module.exports = { flatPlan, Engine, scan, safePath, folderName, subfolder };

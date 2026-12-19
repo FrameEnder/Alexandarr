@@ -27,7 +27,7 @@ export async function findInstalled(roots: string[] | 'computer'): Promise<Match
     return matchFound(fp, await native!.scanFiles!({ roots, ...probe(fp) }));
   } finally { busy = false; }
 }
-export const link = (l: Match[]) => native!.linkLocal!(l.map((m) => ({ version_id: m.version_id, game_id: m.game_id, title: m.title, size: m.size, path: m.path, label: pretty(m.path) })));
+export const link = (l: Match[]) => native!.linkLocal!(l.map((m) => ({ version_id: m.version_id, game_id: m.game_id, title: m.title, size: m.size, path: m.path, label: pretty(m.path), ...(m.files ? { files: m.files } : {}) })));
 
 /** When the app starts, looks through the chosen folders and marks what it finds as installed. */
 export function startAutoFind() {
@@ -76,7 +76,7 @@ export function FindInstalled({ s, set }: { s: ClientSettings; set: (s: ClientSe
         <div><A to={`/library/game/${g}`}><b>{m0.title}</b></A><small>{m0.platform}{l.length > 1 && `. Found in ${l.length} places`}</small></div>
         <ul>{l.map((m) => { const done = isLinked(m, transfers), k = key(m); return <li key={k}>
           {done ? <span className="tick"><Icon n="check" s={16} /></span> : <input type="checkbox" checked={!off.has(k)} aria-label={`Mark ${pretty(m.path)} as installed`} onChange={() => { const n = new Set(off); n.has(k) ? n.delete(k) : n.add(k); setOff(n); }} />}
-          <span><code>{pretty(m.path)}</code><small>{[m.label, m.how === 'folder' ? 'Whole folder' : m.how === 'archive' ? 'The ROM from the server’s archive' : '', bytes(m.size), done ? 'Marked as installed' : ''].filter(Boolean).join('. ')}</small></span></li>; })}</ul>
+          <span><code>{pretty(m.path)}</code><small>{[m.label, m.how === 'folder' ? 'Whole folder' : m.how === 'files' ? `${m.files!.length} files, loose in this folder` : m.how === 'archive' ? 'The ROM from the server’s archive' : '', bytes(m.size), done ? 'Marked as installed' : ''].filter(Boolean).join('. ')}</small></span></li>; })}</ul>
       </li>; })}</ul>
       {fresh.length > 0 && <div className="btns"><button className="primary" disabled={run.busy || !chosen.length} onClick={() => run.do(async () => { await link(chosen); }, `${count(chosen.length, 'copy', 'copies')} marked as installed`)}>Mark {chosen.length === fresh.length ? 'all' : chosen.length} as installed</button></div>}
     </>)}

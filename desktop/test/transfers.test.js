@@ -181,6 +181,44 @@ test('unsafe paths from a server are refused', () => {
   assert.equal(safePath('/tmp/root', 'a/b.txt'), path.resolve('/tmp/root/a/b.txt'));
 });
 
+test('a disc game with several files goes loose into its platform folder, and deleting it takes only its files', async () => {
+  const src = path.join(dir, 'Disc Quest');
+  fs.mkdirSync(src, { recursive: true });
+  fs.writeFileSync(path.join(src, 'Disc Quest (USA).cue'), 'FILE "Disc Quest (USA) (Track 1).bin" BINARY\nFILE "Disc Quest (USA) (Track 2).bin" BINARY\n');
+  fs.writeFileSync(path.join(src, 'Disc Quest (USA) (Track 1).bin'), crypto.randomBytes(200000));
+  fs.writeFileSync(path.join(src, 'Disc Quest (USA) (Track 2).bin'), crypto.randomBytes(9000));
+  fs.writeFileSync(path.join(src, 'readme.txt'), 'thanks for downloading');
+  const e = engine('flatdisc');
+  const up = await settle(e, e.upload({ server: 's', source: src, title: 'Disc Quest' }));
+  const psx = path.join(dir, 'roms', 'psx');
+  fs.mkdirSync(psx, { recursive: true });
+  fs.writeFileSync(path.join(psx, 'Other Game.chd'), 'not ours');
+  const a = await settle(e, e.download({ server: 's', version_id: up.version_id, game_id: up.game_id, title: 'Disc Quest', target: psx, flat: true }));
+  assert.equal(a.path, path.join(psx, 'Disc Quest (USA).cue'), 'the .cue is what front ends list');
+  assert.deepEqual(fs.readdirSync(psx).sort(), ['Disc Quest (USA) (Track 1).bin', 'Disc Quest (USA) (Track 2).bin', 'Disc Quest (USA).cue', 'Other Game.chd']);
+  // The same game again: its names are taken, so this copy keeps a folder rather than being renamed.
+  const b = await settle(e, e.download({ server: 's', version_id: up.version_id, game_id: up.game_id, title: 'Disc Quest', target: psx, flat: true }));
+  assert.equal(b.path, path.join(psx, 'Disc Quest'));
+  assert.ok(fs.existsSync(path.join(psx, 'Disc Quest', 'readme.txt')), 'a game in its own folder keeps every file');
+  await e.act(a.id, 'delete');
+  assert.deepEqual(fs.readdirSync(psx).sort(), ['Disc Quest', 'Other Game.chd']);
+  await e.act(b.id, 'delete');
+  assert.deepEqual(fs.readdirSync(psx), ['Other Game.chd']);
+});
+
+test('PC games and console folder dumps always keep their own folder', () => {
+  const { flatPlan } = require('../src/transfers');
+  const f = (...l) => l.map((p, i) => ({ path: p, size: i + 1 }));
+  assert.equal(flatPlan(f('Game/game.exe', 'Game/data/level1.pak')), null);
+  assert.equal(flatPlan(f('run.sh', 'data.pak')), null);
+  assert.equal(flatPlan(f('BLUS30001/PS3_GAME/USRDIR/EBOOT.BIN', 'BLUS30001/PS3_DISC.SFB')), null);
+  assert.equal(flatPlan(f('Game/code/app.rpx', 'Game/content/a.bin', 'Game/meta/meta.xml')), null);
+  assert.equal(flatPlan(f('Disc 1/Track 01.bin', 'Disc 2/Track 01.bin')), null, 'two files with one name');
+  assert.equal(flatPlan(f('readme.txt')), null, 'nothing worth keeping');
+  const p = flatPlan(f('Saga (Disc 1).chd', 'Saga (Disc 2).chd', 'Saga.m3u', 'Saga.nfo'));
+  assert.deepEqual(p, { keep: [0, 1, 2], main: 2 });
+});
+
 test('a single-file game goes straight into its platform folder', async () => {
   const rom = path.join(dir, 'Pocket Hero (USA).gba');
   fs.writeFileSync(rom, crypto.randomBytes(300000));

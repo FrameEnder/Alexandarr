@@ -97,7 +97,7 @@ export interface Native extends Mover {
   listFolders?(): Promise<import('./platformdirs').Dir[]>;
   onScan?(cb: (p: { files: number; found: number; at: string }) => void): () => void;
   /** Marks found games as installed at their paths. */
-  linkLocal?(list: { version_id: number; game_id: number; title: string; size: number; path: string; label: string }[]): Promise<string[]>;
+  linkLocal?(list: { version_id: number; game_id: number; title: string; size: number; path: string; label: string; /** A game of loose files: exactly which, so deleting it touches nothing else. */ files?: string[] }[]): Promise<string[]>;
   /** Desktop: PC game saves through Ludusavi. */
   ludusavi?(op: 'find' | 'list' | 'backup' | 'restore' | 'done', name?: string, files?: { path: string; data: string }[]): Promise<any>;
 }

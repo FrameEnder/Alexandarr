@@ -90,7 +90,7 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
         val ids = list.mapIndexed { i, o ->
             jobs.values.firstOrNull { !it.up && it.state == "done" && it.j.getString("server") == server && it.j.optLong("version_id") == o.getLong("version_id") && it.j.optString("final") == o.getString("ref") }?.id
                 ?: Job(JSONObject().put("id", UUID.randomUUID().toString()).put("dir", "down").put("server", server).put("version_id", o.getLong("version_id")).put("game_id", o.getLong("game_id"))
-                    .put("title", o.getString("title")).put("size", o.optLong("size")).put("state", "done").put("at", at + i / 1e5).put("path", o.getString("label")).put("final", o.getString("ref")).put("linked", true))
+                    .put("title", o.getString("title")).put("size", o.optLong("size")).put("state", "done").put("at", at + i / 1e5).put("path", o.getString("label")).put("final", o.getString("ref")).put("linked", true).apply { o.optJSONArray("refs")?.let { put("finals", it) } })
                     .also { it.done.set(o.optLong("size")); jobs[it.id] = it; save(it) }.id
         }
         changed()
@@ -156,6 +156,11 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
     fun deleteFiles(id: String) {
         val b = jobs[id] ?: throw Fatal("That download is no longer listed.")
         if (b.state != "done") { remove(id); return }
+        // A game placed loose in a platform folder deletes just its own files, never the folder or its neighbours.
+        b.j.optJSONArray("finals")?.let { l ->
+            for (i in 0 until l.length()) try { disk.delete(l.getString(i)) } catch (_: java.io.FileNotFoundException) { /* already gone */ } catch (e: Exception) { throw Fatal("A file couldn't be deleted: ${e.message}") }
+            remove(id); return
+        }
         val f = b.j.optString("final")
         if (f.isEmpty()) throw Fatal("This game was downloaded by an older version of the app, so it can't find the folder. Delete ${b.j.optString("path")} with the Files app.")
         try { disk.delete(f) } catch (_: java.io.FileNotFoundException) { /* already gone */ } catch (e: Exception) { throw Fatal("The folder couldn't be deleted: ${e.message}") }
@@ -377,14 +382,26 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
             }
         } finally { keep() }
         b.state = "finishing"; b.rate = 0.0; changed()
-        if (b.j.optBoolean("flat") && n == 1 && m.getJSONArray("dirs").length() == 0 && !paths[0].contains('/')) {
-            // A single-file game goes straight into the folder, as front ends like ES-DE expect.
-            val moved = runCatching { disk.moveTo(refs[0]!!, work, b.j.getString("target"), paths[0]) }.getOrNull()
-            if (moved != null) {
-                runCatching { disk.delete(work) }
-                b.j.put("path", disk.label(moved)); b.j.put("final", moved); b.j.remove("work"); b.j.remove("have")
-                known.delete()
-                return
+        val plan = if (b.j.optBoolean("flat")) flatPlan(paths, sizes) else null
+        if (plan != null) {
+            // ROMs go straight into the platform folder, as front ends like ES-DE expect: no folder per game.
+            val (keep, main) = plan
+            val target = b.j.getString("target")
+            // The folder inside the work folder that holds a file, for moving it out.
+            fun parent(p: String): String { var cur = work; for (x in p.split('/').dropLast(1)) cur = disk.children(cur)[x] ?: return work; return cur }
+            val base = { i: Int -> paths[i].substringAfterLast('/') }
+            // Several files (a .cue and its tracks) refer to each other by name, so they can't be renamed: if any
+            // name is taken there, the game keeps a folder of its own instead. One file just gets a free name.
+            val taken = disk.children(target).keys.map { it.lowercase() }.toSet()
+            if (keep.size == 1 || keep.none { base(it).lowercase() in taken }) {
+                val moved = runCatching { keep.map { disk.moveTo(refs[it]!!, parent(paths[it]), target, base(it)) } }.getOrNull()
+                if (moved != null) {
+                    runCatching { disk.delete(work) }
+                    val m0 = moved[keep.indexOf(main)]
+                    b.j.put("path", disk.label(m0)); b.j.put("final", m0); b.j.put("finals", JSONArray(moved)); b.j.remove("work"); b.j.remove("have")
+                    known.delete()
+                    return
+                }
             }
         }
         val final = disk.rename(work, name)
@@ -393,6 +410,32 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
     }
 
     companion object {
+        // Folders a game must keep: console dumps that are a folder tree, and PC games.
+        private val TREE_DIRS = setOf("ps3_game", "usrdir", "sce_sys", "sce_module", "exefs", "romfs", "ps3_update")
+        private val PROGRAM = setOf("exe", "dll", "bat", "cmd", "sh", "x86_64", "x86", "so", "dylib", "app", "jar", "appimage", "msi", "love")
+        // Files no front end or emulator needs, which only clutter a ROM folder and clash between games.
+        private val JUNK = setOf("txt", "nfo", "diz", "url", "sfv", "md5", "sha1", "sha256", "db", "lnk", "htm", "html", "ds_store")
+        // The file a front end should list: a playlist or a disc's index before the data it points to.
+        private val MAIN = listOf("m3u", "cue", "gdi", "ccd", "mds", "toc", "chd", "rvz", "cso", "iso")
+        /**
+         * Whether a game's files can go loose into a platform folder: which to keep, and the one to list. Null when
+         * the game needs its own folder: a PC game, a folder-tree dump, two files with one name, or nothing to keep.
+         * The same rules as the desktop app's flatPlan.
+         */
+        fun flatPlan(paths: Array<String>, sizes: LongArray): Pair<List<Int>, Int>? {
+            fun ext(p: String) = p.substringAfterLast('/').let { n -> if ('.' in n) n.substringAfterLast('.').lowercase() else "" }
+            val segs = paths.map { it.lowercase().split('/') }
+            if (segs.any { s -> s.dropLast(1).any { it in TREE_DIRS } }) return null
+            val top = segs.filter { it.size > 1 }.map { it[it.size - 2] }.toSet()
+            if ("code" in top && "content" in top && "meta" in top) return null
+            if (paths.any { ext(it) in PROGRAM }) return null
+            val keep = paths.indices.filter { i -> val n = paths[i].substringAfterLast('/'); ext(n) !in JUNK && !n.startsWith(".") && !n.equals("thumbs.db", true) }
+            if (keep.isEmpty() || keep.size > 200) return null
+            if (keep.map { paths[it].substringAfterLast('/').lowercase() }.toSet().size != keep.size) return null
+            fun rank(i: Int) = MAIN.indexOf(ext(paths[i])).let { if (it < 0) MAIN.size else it }
+            return keep to keep.sortedWith(compareBy<Int> { rank(it) }.thenByDescending { sizes[it] }).first()
+        }
+
         private val LIVE = setOf("queued", "scanning", "running", "finishing")
         private const val HEAD = 44
         private const val PACK = 16L shl 20

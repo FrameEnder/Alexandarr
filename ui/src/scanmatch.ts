@@ -12,7 +12,11 @@ export interface Fingerprints {
 export interface Probe { chunk: number; sizes: [number, string[]][]; inner: number[] }
 /** A file on the device whose size and first chunk matched, with its full fingerprint. */
 export interface Found { path: string; size: number; whole?: string; sha1?: string }
-export interface Match { version_id: number; game_id: number; title: string; label: string; platform: string; path: string; size: number; how: 'file' | 'folder' | 'archive' }
+/** path is the folder, or for loose files the one a front end lists; files is set when the game is loose files. */
+export interface Match { version_id: number; game_id: number; title: string; label: string; platform: string; path: string; size: number; how: 'file' | 'folder' | 'files' | 'archive'; files?: string[] }
+// The file a front end lists: a playlist or a disc's index before the data it points to.
+const MAIN = ['m3u', 'cue', 'gdi', 'ccd', 'mds', 'toc', 'chd', 'rvz', 'cso', 'iso'];
+const rank = (p: string) => { const i = MAIN.indexOf((/\.([^./\\]+)$/.exec(p)?.[1] ?? '').toLowerCase()); return i < 0 ? MAIN.length : i; };
 
 export function probe(x: Fingerprints): Probe {
   const by = new Map<number, Set<string>>();
@@ -29,13 +33,16 @@ export function matchFound(x: Fingerprints, found: Found[]): Match[] {
   const need = new Map<number, number>(), size = new Map<number, number>();
   for (const f of x.files) { need.set(f.v, (need.get(f.v) ?? 0) + 1); size.set(f.v, (size.get(f.v) ?? 0) + f.s); }
   const out = new Map<string, Match>();
-  const add = (v: number, path: string, how: Match['how'], bytes?: number) => {
+  const add = (v: number, path: string, how: Match['how'], bytes?: number, files?: string[]) => {
     const ver = x.versions[v];
     if (!ver) return;
-    out.set(`${v}\n${norm(path)}`, { version_id: v, game_id: ver.game_id, title: ver.title, label: ver.label, platform: ver.platform, path, size: bytes ?? size.get(v) ?? 0, how });
+    out.set(`${v}\n${norm(path)}`, { version_id: v, game_id: ver.game_id, title: ver.title, label: ver.label, platform: ver.platform, path, size: bytes ?? size.get(v) ?? 0, how, ...(files ? { files } : {}) });
   };
+  // A version whose files all sit at the top, such as a .cue and its tracks, may be loose among other games.
+  const flat = new Map<number, boolean>();
+  for (const f of x.files) flat.set(f.v, (flat.get(f.v) ?? true) && !f.p.includes('/'));
   // Folders: every file of the version, each at its own place under one folder.
-  const parts = new Map<string, Set<number>>();
+  const parts = new Map<string, Map<number, string>>();
   for (const l of found) {
     if (!l.whole) continue;
     for (const f of byWhole.get(l.whole) ?? []) {
@@ -45,11 +52,17 @@ export function matchFound(x: Fingerprints, found: Found[]): Match[] {
       if (!local.endsWith(`/${rel}`)) continue;
       const root = l.path.slice(0, l.path.length - rel.length - 1);
       const k = `${f.v}\n${root}`;
-      if (!parts.has(k)) parts.set(k, new Set());
-      parts.get(k)!.add(f.i);
+      if (!parts.has(k)) parts.set(k, new Map());
+      parts.get(k)!.set(f.i, l.path);
     }
   }
-  for (const [k, got] of parts) { const [v, root] = k.split('\n'); if (got.size === need.get(+v)) add(+v, root, 'folder'); }
+  for (const [k, got] of parts) {
+    const [v, root] = k.split('\n');
+    if (got.size !== need.get(+v)) continue;
+    // Loose files are kept as a list, so deleting the game never takes the folder they share with others.
+    if (flat.get(+v)) { const l = [...got.values()].sort(); add(+v, [...l].sort((a, b) => rank(a) - rank(b))[0], 'files', undefined, l); }
+    else add(+v, root, 'folder');
+  }
   // A ROM that the server keeps inside an archive.
   for (const l of found) {
     if (!l.sha1) continue;

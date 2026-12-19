@@ -51,6 +51,9 @@ export function presetFolders(id: string, platforms: string[]): Folders {
 }
 
 /** The folder a platform's games go to under these settings. */
+/** Platforms whose games are programs with their own folders, never loose files: PC, DOS, ScummVM and the like. */
+export const isPC = (platform: string) => /\b(pc(?![\s-]*(engine|fx|\d))|windows|win32|win64|dos|ms-dos|linux|mac|macos|os x|steam|gog|scummvm|flash)\b/i.test(platform);
+
 export function folderFor(f: Folders | null | undefined, platform: string): string {
   if (!f || f.preset === 'none') return '';
   if (platform in f.map) return f.map[platform];

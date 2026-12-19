@@ -3,6 +3,7 @@ package io.github.frameender.alexandarr
 import org.json.JSONObject
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -120,6 +121,33 @@ class EngineTest {
         assertEquals(File(target, "Pocket Hero (USA) (2).gba").path, settle(b).getString("path"))
         assertEquals(setOf("Pocket Hero (USA).gba", "Pocket Hero (USA) (2).gba", "x y"), File(target).list()!!.toSet())
         assertTrue(File(target, "Pocket Hero (USA).gba").readBytes().contentEquals(rom.readBytes()))
+    }
+
+    @Test fun discGameGoesLooseAndDeletesOnlyItsFiles() {
+        val src = File(dir, "Disc Quest").apply { mkdirs() }
+        File(src, "Disc Quest (USA).cue").writeText("FILE \"Disc Quest (USA) (Track 1).bin\" BINARY\n")
+        File(src, "Disc Quest (USA) (Track 1).bin").writeBytes(Random.nextBytes(200_000))
+        File(src, "readme.txt").writeText("hi")
+        val v = settle(engine("discup").also { it.upload("s", src.path, src.name, 0, "", JSONObject()) })
+        val psx = File(dir, "roms3/psx").apply { mkdirs() }
+        File(psx, "Other Game.chd").writeText("not ours")
+        val a = engine("disc1"); a.download("s", v.getLong("version_id"), v.getLong("game_id"), "Disc Quest", psx.path, true)
+        val got = settle(a)
+        assertEquals(File(psx, "Disc Quest (USA).cue").path, got.getString("path"))
+        assertEquals(setOf("Disc Quest (USA).cue", "Disc Quest (USA) (Track 1).bin", "Other Game.chd"), psx.list()!!.toSet())
+        // Again: the names are taken, so this copy keeps a folder of its own.
+        val b = engine("disc2"); b.download("s", v.getLong("version_id"), v.getLong("game_id"), "Disc Quest", psx.path, true)
+        assertEquals(File(psx, "Disc Quest").path, settle(b).getString("path"))
+        a.deleteFiles(got.getString("id"))
+        assertEquals(setOf("Disc Quest", "Other Game.chd"), psx.list()!!.toSet())
+    }
+
+    @Test fun pcGamesAndFolderDumpsKeepTheirFolder() {
+        val z = LongArray(4) { it.toLong() }
+        assertNull(Transfers.flatPlan(arrayOf("Game/game.exe", "Game/data.pak"), z))
+        assertNull(Transfers.flatPlan(arrayOf("BLUS30001/PS3_GAME/USRDIR/EBOOT.BIN", "BLUS30001/PS3_DISC.SFB"), z))
+        assertNull(Transfers.flatPlan(arrayOf("Disc 1/Track 01.bin", "Disc 2/Track 01.bin"), z))
+        assertEquals(listOf(0, 1, 2) to 2, Transfers.flatPlan(arrayOf("Saga (Disc 1).chd", "Saga (Disc 2).chd", "Saga.m3u", "Saga.nfo"), z))
     }
 
     @Test fun anotherCertificateIsRefused() {

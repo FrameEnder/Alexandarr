@@ -373,7 +373,11 @@ class MainActivity : Activity() {
             "listFolders" -> { if (c.downloadDir.isEmpty()) return "[]"; return Scan(app.disk).folders(app.disk.ensure(c.downloadDir, "")).toString() }
             "linkLocal" -> {
                 val l = a.getJSONArray(0)
-                val list = (0 until l.length()).map { l.getJSONObject(it) }.map { it.put("ref", resolveFound(it.getString("path"))) }
+                val list = (0 until l.length()).map { l.getJSONObject(it) }.map { o ->
+                    o.put("ref", resolveFound(o.getString("path")))
+                    o.optJSONArray("files")?.let { f -> o.put("refs", JSONArray((0 until f.length()).map { resolveFound(f.getString(it)) })) }
+                    o
+                }
                 return JSONArray(app.transfers.link(c.current!!, list)).toString()
             }
             "pickFolder", "pickSaveFolder" -> {

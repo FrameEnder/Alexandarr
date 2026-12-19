@@ -16,3 +16,9 @@ test('platform folders follow the chosen preset', () => {
   assert.equal(folderFor({ ...es, preset: 'custom', map: { ...es.map, 'Game Boy Advance': 'Handhelds/GBA' } }, 'Game Boy Advance'), 'Handhelds/GBA');
   assert.equal(folderFor(presetFolders('names', plats), 'Mega Drive / Genesis'), 'Mega Drive Genesis');
 });
+
+test('PC platforms are told apart from consoles', async () => {
+  const { isPC } = await import('../src/folders.ts');
+  for (const p of ['PC (Windows)', 'Windows', 'DOS', 'Linux', 'macOS', 'ScummVM', 'Steam']) assert.ok(isPC(p), p);
+  for (const p of ['PlayStation', 'Game Boy Advance', 'Nintendo Switch', 'Dreamcast', 'PC Engine CD', 'PC-FX', 'PC-98', 'TurboGrafx-16']) assert.ok(!isPC(p), p);
+});

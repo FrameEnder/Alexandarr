@@ -93,6 +93,17 @@ With a RetroAchievements web API key under **Admin, Settings**, games show their
 
 In the apps, **Account, This device, Folders by platform** sorts downloads into a folder per platform: ES-DE, EmuDeck and RetroDECK names (gba, snes, psx), Batocera, Knulli and ROCKNIX names, full platform names, or your own. A game that is a single file goes straight into its platform folder, as front ends expect, so pointing ES-DE at the download folder is all it takes.
 
+### Where downloads go
+
+Many front ends and emulators don't look inside folders, so with **ROMs go straight into their platform folder** on (the ES-DE and Batocera choices turn it on), a console game's files go loose into its platform folder:
+
+- A single ROM, or an archive, goes in as it is. If its name is taken, it gets a " (2)".
+- A disc game's `.cue` and tracks, or the discs and `.m3u` of a multi-disc game, go in side by side. They refer to each other by name, so if any name is already taken there, that copy keeps a folder of its own instead of being renamed.
+- Readme, `.nfo` and checksum files are left out, since they would only clutter the folder and clash between games.
+- PC games (Windows, DOS, Linux, ScummVM and the like) always keep a folder of their own. So does anything whose files show it is a program or a folder dump: a `.exe` or `.sh`, a PS3 `PS3_GAME` folder, a Wii U `code`/`content`/`meta` folder, or two files with the same name. A game with no platform folder to go into keeps its folder too.
+
+Delete knows which is which: a loose game deletes exactly its own files and never the platform folder or the games beside it, and a game with a folder deletes that folder. Games found by **Games already here** work the same way: a disc game found loose in `roms/psx` is remembered file by file.
+
 ### Install folders by platform
 
 Under **Account → This device → Install folders by platform** you can give any platform a folder of its own anywhere on the device, such as another drive or an SD card. Games for that platform download straight into it instead of the download folder.

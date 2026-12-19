@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, ago, count, date, native, useGet } from './api';
 import { A, Empty, Ext, Icon, Loading, useAction, useApp } from './kit';
-import { folderFor, type Folders, PRESETS, presetFolders } from './folders';
+import { folderFor, type Folders, isPC, PRESETS, presetFolders } from './folders';
 import type { Check, ClientSettings, FullGame, Version } from './types';
 import { autoPlatformDirs, foundText } from './platformsetup';
 
@@ -85,9 +85,10 @@ export function FolderSettings({ s, set }: { s: ClientSettings; set: (s: ClientS
     <select value={f.preset} onChange={(e) => save(e.target.value === 'custom' ? { ...f, preset: 'custom' } : { ...presetFolders(e.target.value, platforms), dirs: f.dirs, scan: f.scan }, 'Folders saved')} aria-label="How games are sorted into folders">
       {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}{f.preset === 'custom' && <option value="custom">Your own folders</option>}
     </select>
-    <small>{PRESETS.find((p) => p.id === f.preset)?.note ?? 'Folders you set for each platform.'} A Game Boy Advance game goes to <code>{ex ? `${where}/${ex}/` : `${where}/`}</code>{ex && f.flat ? ' as its ROM file.' : ' in a folder of its own.'}</small>
+    <small>{PRESETS.find((p) => p.id === f.preset)?.note ?? 'Folders you set for each platform.'} A Game Boy Advance game goes to <code>{ex ? `${where}/${ex}/` : `${where}/`}</code>{ex && f.flat ? ' as its ROM file.' : ' in a folder of its own.'}{f.flat && ' PC games always get a folder of their own.'}</small>
     {f.preset !== 'none' && <>
-      <label className="check"><input type="checkbox" checked={f.flat} onChange={(e) => save({ ...f, flat: e.target.checked }, 'Saved')} />A game that is one file goes straight into its platform folder</label>
+      <label className="check"><input type="checkbox" checked={f.flat} onChange={(e) => save({ ...f, flat: e.target.checked }, 'Saved')} />ROMs go straight into their platform folder, loose, for front ends that don’t look inside folders</label>
+      <small>A disc game’s .cue, tracks and discs go in side by side, and Delete removes exactly those files. PC games, folder dumps (PS3, Wii U) and games whose file names are already there keep a folder of their own. Readme and checksum files are left out.</small>
       <button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}><Icon n={open ? 'up' : 'down'} s={16} />{open ? 'Hide' : 'Change'} the folder for each platform</button>
       {open && <div className="plat-folders">{platforms.map((p) => <label key={p}><span>{p}</span><input defaultValue={folderFor(f, p)} placeholder="Download folder" onBlur={(e) => { const v = e.target.value.trim(); if (v !== folderFor(f, p)) void save({ ...f, preset: 'custom', map: { ...f.map, [p]: v } }); }} /></label>)}</div>}
     </>}
@@ -153,5 +154,10 @@ export async function startGame(g: { id: number; title: string; platform: string
   const s = await native.settings().catch(() => null);
   const f = s?.folders ?? null;
   const dir = f?.dirs?.[g.platform]?.root;
-  return native.startDownload({ version_id: v.id, game_id: g.id, title: g.title, dir, folder: dir ? '' : folderFor(f, g.platform), flat: !!f?.flat && v.file_count === 1 });
+  const folder = dir ? '' : folderFor(f, g.platform);
+  // ROMs go loose into their platform folder, since many front ends don't look inside folders. The app still
+  // keeps a game's folder when its files need it (a .exe, a PS3 or Wii U folder dump, clashing names). PC games
+  // always keep theirs, and so does a game with no platform folder to go into.
+  const flat = !!f?.flat && !!(dir || folder) && !isPC(g.platform);
+  return native.startDownload({ version_id: v.id, game_id: g.id, title: g.title, dir, folder, flat });
 }
