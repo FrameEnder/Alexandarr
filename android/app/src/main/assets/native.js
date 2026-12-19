@@ -4,7 +4,11 @@
   let seq = 0;
   window.__alx = (id, ok, v) => { const w = wait.get(id); wait.delete(id); if (w) ok ? w[0](v) : w[1](new Error(v)); };
   window.__alxEvent = (ch, v) => subs[ch].forEach((f) => f(v));
-  const call = (fn, ...a) => new Promise((ok, no) => { const id = ++seq; wait.set(id, [ok, no, fn === 'request' ? `${a[0]} ${a[1]}` : fn, Date.now()]); n.call(id, fn, JSON.stringify(a)); });
+  // A server request that gets no answer at all in 45 s fails, so the page can try again instead of waiting forever.
+  const call = (fn, ...a) => new Promise((ok, no) => {
+    const id = ++seq; wait.set(id, [ok, no, fn === 'request' ? `${a[0]} ${a[1]}` : fn, Date.now()]); n.call(id, fn, JSON.stringify(a));
+    if (fn === 'request') setTimeout(() => { const w = wait.get(id); if (w) { wait.delete(id); w[1](new Error("The server didn't answer in time.")); } }, 45000);
+  });
   // What is still waiting for an answer, for diagnosing.
   window.__alxPending = () => [...wait.values()].map((w) => `${w[2]} for ${Math.round((Date.now() - w[3]) / 1000)} s`);
   const on = (ch) => (f) => { subs[ch].add(f); return () => subs[ch].delete(f); };

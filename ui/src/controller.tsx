@@ -44,9 +44,12 @@ const asked = new URLSearchParams(location.search).get('screen');
 export const screen: Screen = native?.screen ?? (asked === 'top' || asked === 'bottom' ? asked : 'single');
 type Msg = { t: 'select' | 'open'; id: number | null; g?: Game | null } | { t: 'scroll'; dy: number } | { t: 'hello' } | { t: 'reload' };
 const chan = !native?.dualSend && screen !== 'single' ? new BroadcastChannel('alexandarr-dual') : null;
-export function send(m: Msg) { if (native?.dualSend) native.dualSend(JSON.stringify(m)); else chan?.postMessage(m); }
+// The last messages each way, for diagnosing the two screens.
+const trail: string[] = ((window as unknown as { __alxDual?: string[] }).__alxDual = []);
+const note = (dir: string, m: Msg) => { trail.push(`${(performance.now() / 1000).toFixed(1)} ${dir} ${m.t}${'id' in m ? ` ${m.id}` : ''}`); if (trail.length > 30) trail.shift(); };
+export function send(m: Msg) { note('sent', m); if (native?.dualSend) native.dualSend(JSON.stringify(m)); else chan?.postMessage(m); }
 export function listen(f: (m: Msg) => void): () => void {
-  if (native?.onDual) return native.onDual((v) => f((typeof v === 'string' ? JSON.parse(v) : v) as Msg));
+  if (native?.onDual) return native.onDual((v) => { const m = (typeof v === 'string' ? JSON.parse(v) : v) as Msg; note('got', m); f(m); });
   if (!chan) return () => {};
   const h = (e: MessageEvent) => f(e.data as Msg);
   chan.addEventListener('message', h);
