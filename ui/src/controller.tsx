@@ -191,6 +191,14 @@ function DsList({ tab, ...grid }: GridProps & { tab: Tab }) {
     return () => { stop = true; };
   }, [error]);
   const games = tab === 'featured' ? (h ? [...new Map([...h.featured, ...h.recent, ...h.popular].map((g) => [g.id, g])).values()] : null) : p?.games;
+  // An answer that never arrives (seen now and then on the second screen right after it opens) is asked for again.
+  const loaded = !!games;
+  useEffect(() => {
+    if (loaded) return;
+    let n = 0;
+    const t = setInterval(() => { if (++n > 4) clearInterval(t); else void again(); }, 7000);
+    return () => clearInterval(t);
+  }, [loaded, tab]);
   if (!games) return error && tries.current >= 3 ? <div className="ds-empty"><p>{error}</p><button onClick={() => { tries.current = 0; again(); }}>Try again</button></div> : <div className="loading" />;
   return <Grid games={games} {...grid} empty={tab === 'favorites' ? 'No favorites yet. Open a game on a computer or phone and add it to your favorites.' : 'The archive is empty. Upload games from the app on a computer or phone.'} />;
 }
