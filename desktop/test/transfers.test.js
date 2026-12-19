@@ -206,6 +206,29 @@ test('a disc game with several files goes loose into its platform folder, and de
   assert.deepEqual(fs.readdirSync(psx), ['Other Game.chd']);
 });
 
+test('games deleted by hand drop off the list, and a missing drive changes nothing', async () => {
+  const e = engine('recheck');
+  const roms = path.join(dir, 'recheck', 'psx');
+  fs.mkdirSync(roms, { recursive: true });
+  const one = path.join(roms, 'Solo.chd'), cue = path.join(roms, 'Duo.cue'), bin = path.join(roms, 'Duo.bin');
+  for (const f of [one, cue, bin]) fs.writeFileSync(f, 'x');
+  const [a] = await e.link([{ server: 's', version_id: 1, game_id: 1, title: 'Solo', size: 1, path: one }]);
+  const [b] = await e.link([{ server: 's', version_id: 2, game_id: 2, title: 'Duo', size: 2, path: cue, files: [cue, bin] }]);
+  // On a drive that isn't mounted: left alone.
+  const [c] = await e.link([{ server: 's', version_id: 3, game_id: 3, title: 'Away', size: 1, path: '/run/media/bob/NoSuchDrive/roms/gba/Away.gba' }]);
+  assert.equal(await e.recheck(), 0);
+  fs.rmSync(one); fs.rmSync(bin);
+  assert.equal(await e.recheck(), 2);
+  const ids = e.list().map((j) => j.id);
+  assert.ok(!ids.includes(a), 'a game whose file is gone is forgotten');
+  assert.equal(e.list().find((j) => j.id === b).missing, 1, 'a game missing some files is marked');
+  assert.ok(ids.includes(c));
+  // A whole platform folder deleted by hand: its games go too.
+  fs.rmSync(cue);
+  await e.recheck();
+  assert.ok(!e.list().some((j) => j.id === b));
+});
+
 test('PC games and console folder dumps always keep their own folder', () => {
   const { flatPlan } = require('../src/transfers');
   const f = (...l) => l.map((p, i) => ({ path: p, size: i + 1 }));

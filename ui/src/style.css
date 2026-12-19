@@ -413,3 +413,4 @@ div.onhere p { margin: 0; } div.onhere ul { margin: 4px 0 0; padding-left: 22px;
 .ds-open { grid-template-columns: minmax(90px, 32%) minmax(0, 1fr); } .ds-main { overflow-x: hidden; } .ds-more, .ds-open > div { min-width: 0; } .ds-more .onhere { overflow-wrap: anywhere; }
 /* Nothing on the lower screen scrolls sideways, even when focus lands near an edge. */
 html:has(.ds), body:has(.ds), .ds, .ds-main { overflow-x: clip; } .ds { max-width: 100vw; } .ds > .ds-tabs { overflow-x: auto; scrollbar-width: none; }
+.warn-text { color: var(--warn, #e8a33d); }

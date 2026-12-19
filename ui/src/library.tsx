@@ -10,8 +10,13 @@ import type { Art, Collection, FullGame, Game, MarkKind, Mine, Shelf, Trailer, T
 /** The finished download of a game on this device, if the app has one. */
 export function useLocal(gameId: number | undefined): Transfer | undefined { return useLocalAll(gameId)[0]; }
 /** Every place a game is on this device: downloads, and copies found by a search. */
+let lastCheck = 0;
+/** Asks the app to check that downloaded games are still there, at most every 15 seconds. */
+export function recheckLocal() { if (native?.recheckLocal && Date.now() - lastCheck > 15000) { lastCheck = Date.now(); void native.recheckLocal().catch(() => {}); } }
+
 export function useLocalAll(gameId: number | undefined, versionId?: number): Transfer[] {
   const { transfers } = useApp();
+  useEffect(() => { if (gameId) recheckLocal(); }, [gameId]);
   return native && gameId ? transfers.filter((t) => t.dir === 'down' && t.state === 'done' && t.game_id === gameId && (versionId === undefined || t.version_id === versionId)) : [];
 }
 
@@ -20,10 +25,11 @@ export function OnHere({ list }: { list: Transfer[] }) {
   const run = useAction();
   if (!list.length) return null;
   const here = native?.platform === 'android' ? 'device' : 'computer';
+  const gone = (t: Transfer) => t.missing ? <span className="warn-text"> {t.parts ? `${t.missing} of its ${t.parts} files are` : 'Some of its files are'} missing, deleted or moved outside the app.</span> : null;
   const acts = (t: Transfer) => <>{' '}<DeleteLocal t={t} className="link" />{t.linked && <button className="link" disabled={run.busy} onClick={() => run.do(() => mover.transferAction(t.id, 'remove'), 'Forgotten. The files are still there.')}>Forget</button>}</>;
-  if (list.length === 1) return <p className="onhere"><Icon n="check" s={16} />On this {here}{list[0].path ? `, in ${list[0].path}` : ''}.{acts(list[0])}</p>;
+  if (list.length === 1) return <p className="onhere"><Icon n="check" s={16} />On this {here}{list[0].path ? `, in ${list[0].path}` : ''}.{gone(list[0])}{acts(list[0])}</p>;
   return <div className="onhere"><p><Icon n="check" s={16} />On this {here} in {list.length} places:</p>
-    <ul>{list.map((t) => <li key={t.id}><code>{t.path ?? t.title}</code>{acts(t)}</li>)}</ul></div>;
+    <ul>{list.map((t) => <li key={t.id}><code>{t.path ?? t.title}</code>{gone(t)}{acts(t)}</li>)}</ul></div>;
 }
 
 /** Deletes a downloaded game's files from this device. The game stays on the server. */
@@ -270,6 +276,7 @@ function CollectionView({ id, reload }: { id: number; reload: () => void }) {
 /** /library, /library/game/:id and /library/collection/:id. */
 export function LibraryPage({ seg }: { seg: string[] }) {
   const { transfers } = useApp();
+  useEffect(() => { recheckLocal(); }, []);
   const [filter, setFilter] = stored<Filter>('alx.libfilter', 'mine');
   const [q, setQ] = useState('');
   // The apps load everything, since games found on the device count as yours even if never downloaded here.

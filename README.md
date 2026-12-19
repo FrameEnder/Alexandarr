@@ -102,6 +102,8 @@ Many front ends and emulators don't look inside folders, so with **ROMs go strai
 - Readme, `.nfo` and checksum files are left out, since they would only clutter the folder and clash between games.
 - PC games (Windows, DOS, Linux, ScummVM and the like) always keep a folder of their own. So does anything whose files show it is a program or a folder dump: a `.exe` or `.sh`, a PS3 `PS3_GAME` folder, a Wii U `code`/`content`/`meta` folder, or two files with the same name. A game with no platform folder to go into keeps its folder too.
 
+The apps notice games deleted or moved by hand, for example in a file manager or a front end. They check when they start, every few minutes, when you come back to the window, and when you open the library or a game. A game whose files are all gone drops off "On this device". One missing only some of its files, like a `.cue` without a track, says so on its page. Games on a drive that's unplugged or not mounted, or an SD card that's out, are left as they are until the drive is back.
+
 Delete knows which is which: a loose game deletes exactly its own files and never the platform folder or the games beside it, and a game with a folder deletes that folder. Games found by **Games already here** work the same way: a disc game found loose in `roms/psx` is remembered file by file.
 
 ### Install folders by platform

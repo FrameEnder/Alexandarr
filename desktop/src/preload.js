@@ -1,6 +1,6 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
-const fns = ['servers', 'probe', 'connect', 'useServer', 'forgetServer', 'pick', 'startUploads', 'startDownload', 'transfers', 'transferAction', 'settings', 'setSettings', 'pickDownloadDir', 'checkUpdate', 'installUpdate', 'pickSaveFolder', 'saveFolderHints', 'useSaveFolder', 'saveList', 'saveRead', 'saveWrite', 'ludusavi', 'pickFolder', 'scanFiles', 'cancelScan', 'linkLocal', 'listFolders'];
+const fns = ['servers', 'probe', 'connect', 'useServer', 'forgetServer', 'pick', 'startUploads', 'startDownload', 'transfers', 'transferAction', 'settings', 'setSettings', 'pickDownloadDir', 'checkUpdate', 'installUpdate', 'pickSaveFolder', 'saveFolderHints', 'useSaveFolder', 'saveList', 'saveRead', 'saveWrite', 'ludusavi', 'pickFolder', 'scanFiles', 'cancelScan', 'linkLocal', 'listFolders', 'recheckLocal'];
 const on = (ch) => (cb) => { const f = (_e, v) => cb(v); ipcRenderer.on(ch, f); return () => ipcRenderer.removeListener(ch, f); };
 const info = ipcRenderer.sendSync('info');
 contextBridge.exposeInMainWorld('alexandarr', {

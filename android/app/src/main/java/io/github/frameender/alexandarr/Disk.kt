@@ -44,6 +44,10 @@ interface Disk {
     fun tree(folder: String, depth: Int): List<Item>
     /** A folder's entries: name, ref and whether each is a folder. */
     fun entries(folder: String): List<Triple<String, String, Boolean>>
+    /** Whether a file or folder is still there: null when that can't be told (no access, card removed). */
+    fun exists(ref: String): Boolean?
+    /** Whether the drive or folder tree a ref is in can be reached now. */
+    fun reachable(ref: String): Boolean
     /** Replaces a file's contents. */
     fun overwrite(ref: String, data: ByteArray)
     class Handle(val channel: FileChannel, private val close: Closeable) : Closeable {
@@ -142,6 +146,13 @@ class SafDisk(private val c: Context) : Disk {
         walk(root(Uri.parse(folder)), "", depth)
         return out
     }
+    override fun exists(ref: String): Boolean? = try {
+        r.query(Uri.parse(ref), arrayOf(Document.COLUMN_DOCUMENT_ID), null, null, null)?.use { it.moveToFirst() } ?: false
+    } catch (_: SecurityException) { null } catch (_: java.io.FileNotFoundException) { false } catch (e: IllegalArgumentException) { if (e.cause is java.io.FileNotFoundException || e.message?.contains("Missing file") == true || e.message?.contains("not found", true) == true) false else null } catch (_: Exception) { null }
+    override fun reachable(ref: String): Boolean = try {
+        val u = Uri.parse(ref)
+        exists(DocumentsContract.buildDocumentUriUsingTree(u, DocumentsContract.getTreeDocumentId(u)).toString()) == true
+    } catch (_: Exception) { false }
     override fun entries(folder: String) = list(root(Uri.parse(folder))).map { Triple(it.name, it.uri.toString(), it.dir) }
     override fun overwrite(ref: String, data: ByteArray) { (r.openOutputStream(Uri.parse(ref), "wt") ?: throw java.io.FileNotFoundException(ref)).use { it.write(data) } }
 
@@ -171,5 +182,7 @@ class FileDisk : Disk {
         return f.walkTopDown().maxDepth(depth + 1).filter { it.isFile }.map { Item(it.relativeTo(f).invariantSeparatorsPath, it.length(), it.lastModified(), it.path) }.sortedBy { it.path }.toList()
     }
     override fun overwrite(ref: String, data: ByteArray) = File(ref).writeBytes(data)
+    override fun exists(ref: String): Boolean? = File(ref).exists()
+    override fun reachable(ref: String) = true
     override fun entries(folder: String) = (File(folder).listFiles() ?: emptyArray()).map { Triple(it.name, it.path, it.isDirectory) }
 }

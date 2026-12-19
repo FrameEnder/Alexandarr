@@ -150,6 +150,7 @@ const api = {
   },
   cancelScan() { scanning?.abort(); },
   listFolders: () => listFolders(path.resolve(cfg.downloadDir)),
+  recheckLocal: () => engine('recheck'),
   linkLocal: (list) => engine('link', list.map((o) => ({ ...o, server: cfg.current }))),
   saveFolderHints: (paths) => saves.existing((paths ?? []).map(String)),
   useSaveFolder(p) { const [r] = saves.existing([String(p)]); if (!r) throw new Error("That folder isn't on this computer."); return allow(r); },
@@ -208,6 +209,9 @@ function open() {
     e.preventDefault();
     win.setFullScreen(i.key === 'F11' ? !win.isFullScreen() : false);
   });
+  // Back from a file manager: check that games deleted there drop off the list.
+  let checked = 0;
+  win.on('focus', () => { if (Date.now() - checked > 10000) { checked = Date.now(); void engine('recheck').catch(() => {}); } });
   win.on('enter-full-screen', () => { cfg.fullScreen = true; save(); });
   win.on('leave-full-screen', () => { cfg.fullScreen = false; save(); });
   win.webContents.setWindowOpenHandler(({ url }) => { api.openExternal(url); return { action: 'deny' }; });

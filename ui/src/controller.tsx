@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { bytes, count, date, img, native, useGet } from './api';
 import { Cover, Field, Icon, Md, mover, useAction, useApp, useRoute, Wide } from './kit';
 import { focus, focusFirst, forceOn, onPad, onStick, setMode, usePad, usePadMode, type Mode } from './pad';
-import { isMine, MarkBar, OnHere, Player, type LibData, type LibGame } from './library';
+import { isMine, MarkBar, OnHere, Player, recheckLocal, type LibData, type LibGame } from './library';
 import { Achievements, CheckBadge, startGame } from './retro';
 import { GameSaves } from './cloud';
 import { AccountPage, AdminPage, Device } from './admin';
@@ -209,6 +209,7 @@ function DsList({ tab, ...grid }: GridProps & { tab: Tab }) {
 /** Your library on the lower screen: the same groups as the full library, as chips above the covers. */
 function DsLibrary(grid: GridProps) {
   const { transfers } = useApp();
+  useEffect(() => { recheckLocal(); }, []);
   const keep = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private */ } };
   const [f, setF] = useState(() => { try { return localStorage.getItem('alx.dslib') || 'mine'; } catch { return 'mine'; } });
   const [sort, setSort] = useState(() => { try { return localStorage.getItem('alx.dslibsort') || 'recent'; } catch { return 'recent'; } });

@@ -105,7 +105,7 @@ class Engine extends EventEmitter {
   }
 
   list() {
-    return [...this.jobs.values()].sort((a, b) => b.at - a.at).map(({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server, linked }) => ({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server, linked }));
+    return [...this.jobs.values()].sort((a, b) => b.at - a.at).map(({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server, linked, missing, files }) => ({ id, dir, title, size, done, rate, state, error, game_id, version_id, path: p, at, server, linked, missing, parts: files?.length }));
   }
   changed(now) {
     if (this.timer && !now) return;
@@ -134,6 +134,27 @@ class Engine extends EventEmitter {
     const same = [...this.jobs.values()].find((j) => j.dir === 'down' && j.server === server && j.version_id === version_id && j.state !== 'done');
     if (same) { this.act(same.id, 'resume'); return same.id; }
     return this.add({ dir: 'down', server, version_id, game_id, title, target, flat: !!flat, size: 0 });
+  }
+
+  /**
+   * Checks that finished games are still where they were put, since files can be deleted or moved by hand.
+   * A game whose files are all gone is forgotten; one missing some files is marked. On a drive that's unplugged
+   * or not mounted nothing is decided. Returns how many changed.
+   */
+  async recheck() {
+    let n = 0;
+    for (const j of [...this.jobs.values()]) {
+      if (j.dir !== 'down' || j.state !== 'done' || !j.path) continue;
+      if (!reachable(j.path)) continue;
+      const list = j.files?.length ? j.files : [j.path];
+      let gone = 0;
+      for (const p of list) if (!fs.existsSync(p)) gone++;
+      if (gone === list.length) { await this.actOne(j.id, 'remove'); n++; continue; }
+      const missing = gone || undefined;
+      if (missing !== j.missing) { j.missing = missing; this.save(j); n++; }
+    }
+    if (n) this.changed(true);
+    return n;
   }
 
   /** Marks games found on this computer as installed there, as if they had been downloaded. */
@@ -444,6 +465,17 @@ class Engine extends EventEmitter {
     await fsp.rename(j.work, final);
     j.path = final; j.work = undefined; j.have = undefined;
   }
+}
+
+/**
+ * Whether the drive a path is on is there. Removable drives and mounts (/run/media/you/Drive, /media/…, /mnt/…,
+ * /Volumes/…, D:\) must exist and hold something; otherwise the game may only be on a drive that's away.
+ */
+function reachable(p) {
+  const abs = path.resolve(p);
+  const m = /^(\/run\/media\/[^/]+\/[^/]+|\/media\/[^/]+\/[^/]+|\/media\/[^/]+|\/mnt\/[^/]+|\/var\/mnt\/[^/]+|\/Volumes\/[^/]+|[A-Za-z]:\\)/.exec(abs);
+  const root = m ? m[1] : path.parse(abs).root;
+  try { return fs.readdirSync(root).length > 0; } catch { return false; }
 }
 
 // Folders a game must keep: console dumps that are a folder tree, and PC games.

@@ -1,5 +1,6 @@
 package io.github.frameender.alexandarr
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
@@ -140,6 +141,22 @@ class EngineTest {
         assertEquals(File(psx, "Disc Quest").path, settle(b).getString("path"))
         a.deleteFiles(got.getString("id"))
         assertEquals(setOf("Disc Quest", "Other Game.chd"), psx.list()!!.toSet())
+    }
+
+    @Test fun gamesDeletedByHandDropOffTheList() {
+        val roms = File(dir, "recheck/psx").apply { mkdirs() }
+        val one = File(roms, "Solo.chd").apply { writeText("x") }; val cue = File(roms, "Duo.cue").apply { writeText("x") }; val bin = File(roms, "Duo.bin").apply { writeText("x") }
+        val e = engine("recheck")
+        val a = e.link("s", listOf(JSONObject().put("version_id", 1).put("game_id", 1).put("title", "Solo").put("size", 1).put("label", one.path).put("ref", one.path))).first()
+        val b = e.link("s", listOf(JSONObject().put("version_id", 2).put("game_id", 2).put("title", "Duo").put("size", 2).put("label", cue.path).put("ref", cue.path).put("refs", JSONArray(listOf(cue.path, bin.path))))).first()
+        assertEquals(0, e.recheck())
+        one.delete(); bin.delete()
+        assertEquals(2, e.recheck())
+        val l = e.list("s").let { j -> (0 until j.length()).map { j.getJSONObject(it) } }
+        assertFalse(l.any { it.getString("id") == a })
+        assertEquals(1, l.first { it.getString("id") == b }.getInt("missing"))
+        cue.delete(); e.recheck()
+        assertEquals(0, e.list("s").length())
     }
 
     @Test fun pcGamesAndFolderDumpsKeepTheirFolder() {

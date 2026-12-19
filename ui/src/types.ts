@@ -33,6 +33,9 @@ export interface Transfer {
   game_id?: number; version_id?: number; path?: string; at: number;
   /** Found already on the device by a scan, not downloaded by the app. */
   linked?: boolean;
+  /** Files of this game that were deleted or moved by hand, out of parts (loose games) or one. */
+  missing?: number;
+  parts?: number;
 }
 export interface Picked { token: string; name: string; kind: 'file' | 'folder'; files: number; size: number; /** Folder it was found in, below the chosen one. */ dir: string }
 /** files: any number of files. folder: one game folder. each: a folder whose files are separate games. */
@@ -97,6 +100,8 @@ export interface Native extends Mover {
   listFolders?(): Promise<import('./platformdirs').Dir[]>;
   onScan?(cb: (p: { files: number; found: number; at: string }) => void): () => void;
   /** Marks found games as installed at their paths. */
+  /** Checks that finished games are still there; ones deleted by hand drop off the list. */
+  recheckLocal?(): Promise<number>;
   linkLocal?(list: { version_id: number; game_id: number; title: string; size: number; path: string; label: string; /** A game of loose files: exactly which, so deleting it touches nothing else. */ files?: string[] }[]): Promise<string[]>;
   /** Desktop: PC game saves through Ludusavi. */
   ludusavi?(op: 'find' | 'list' | 'backup' | 'restore' | 'done', name?: string, files?: { path: string; data: string }[]): Promise<any>;

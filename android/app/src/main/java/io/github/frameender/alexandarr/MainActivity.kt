@@ -68,7 +68,12 @@ class MainActivity : Activity() {
         web.loadUrl("https://$HOST/")
         app.transfers.next()
     }
-    override fun onStart() { super.onStart(); second?.show() }
+    // Games deleted or moved by hand drop off the list: checked when the app comes to the front and every few minutes.
+    private var rechecks: java.util.concurrent.ScheduledExecutorService? = null
+    override fun onStart() {
+        super.onStart(); second?.show()
+        rechecks = java.util.concurrent.Executors.newSingleThreadScheduledExecutor().also { it.scheduleWithFixedDelay({ runCatching { app.transfers.recheck() } }, 2, 180, java.util.concurrent.TimeUnit.SECONDS) }
+    }
     override fun onWindowFocusChanged(has: Boolean) { super.onWindowFocusChanged(has); if (has) immersive(window) }
 
     /** Full screen: the bars hide, and a swipe from the edge brings them back for a moment. */
@@ -81,7 +86,7 @@ class MainActivity : Activity() {
             w.decorView.systemUiVisibility = if (on) View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE else 0
         }
     }
-    override fun onStop() { second?.hide(); super.onStop() }
+    override fun onStop() { rechecks?.shutdownNow(); rechecks = null; second?.hide(); super.onStop() }
     override fun onDestroy() { displays.unregisterDisplayListener(watch); second?.dismiss(); app.listener = null; web.destroy(); secondWeb?.destroy(); pool.shutdown(); super.onDestroy() }
     @Deprecated("Deprecated in Java") override fun onBackPressed() {
         if (second != null) { pad("b", true); pad("b", false); return }
@@ -371,6 +376,7 @@ class MainActivity : Activity() {
             }
             "cancelScan" -> scanning?.stop = true
             "listFolders" -> { if (c.downloadDir.isEmpty()) return "[]"; return Scan(app.disk).folders(app.disk.ensure(c.downloadDir, "")).toString() }
+            "recheckLocal" -> return app.transfers.recheck().toString()
             "linkLocal" -> {
                 val l = a.getJSONArray(0)
                 val list = (0 until l.length()).map { l.getJSONObject(it) }.map { o ->

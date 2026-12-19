@@ -51,8 +51,9 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
     fun active() = jobs.values.filter { it.state in LIVE }
     fun list(current: String?): JSONArray = JSONArray(jobs.values.sortedByDescending { it.j.getDouble("at") }.map { b ->
         JSONObject().also { o ->
-            for (k in listOf("id", "dir", "title", "size", "state", "error", "path", "at", "linked")) if (b.j.has(k)) o.put(k, b.j.get(k))
+            for (k in listOf("id", "dir", "title", "size", "state", "error", "path", "at", "linked", "missing")) if (b.j.has(k)) o.put(k, b.j.get(k))
             if (b.j.getString("server") == current) for (k in listOf("game_id", "version_id")) if (b.j.has(k)) o.put(k, b.j.get(k))
+            b.j.optJSONArray("finals")?.let { o.put("parts", it.length()) }
             o.put("done", b.done.get()).put("rate", b.rate.toLong())
         }
     })
@@ -82,6 +83,28 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
     fun download(server: String, version: Long, game: Long, title: String, target: String, flat: Boolean = false): String {
         jobs.values.firstOrNull { !it.up && it.j.getString("server") == server && it.j.getLong("version_id") == version && it.state != "done" }?.let { resume(it.id); return it.id }
         return add(JSONObject().put("dir", "down").put("server", server).put("version_id", version).put("game_id", game).put("title", title).put("target", target).put("flat", flat).put("size", 0))
+    }
+
+    /**
+     * Checks that finished games are still where they were put, since files can be deleted or moved by hand. A game
+     * whose files are all gone is forgotten; one missing some is marked. When the card or folder it's on can't be
+     * reached, or the system won't say, nothing is decided. Returns how many changed.
+     */
+    fun recheck(): Int {
+        var n = 0
+        for (b in jobs.values.toList()) {
+            if (b.up || b.state != "done") continue
+            val f = b.j.optString("final").ifEmpty { null } ?: continue
+            if (!disk.reachable(f)) continue
+            val list = b.j.optJSONArray("finals")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: listOf(f)
+            val there = list.map { disk.exists(it) }
+            if (there.any { it == null }) continue
+            val gone = there.count { it == false }
+            if (gone == list.size) { remove(b.id); n++; continue }
+            if (gone != b.j.optInt("missing")) { if (gone > 0) b.j.put("missing", gone) else b.j.remove("missing"); save(b); n++ }
+        }
+        if (n > 0) changed()
+        return n
     }
 
     /** Marks games found on this device as installed there, as if they had been downloaded. ref is the file or folder. */
