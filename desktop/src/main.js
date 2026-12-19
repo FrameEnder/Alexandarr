@@ -8,7 +8,7 @@ const { Worker } = require('node:worker_threads');
 const http = require('./net');
 const update = require('./update');
 const saves = require('./saves');
-const { scan, folders: listFolders } = require('./scan');
+const { scan: scanDisk, folders: listFolders } = require('./scan');
 const { scan, subfolder } = require('./transfers');
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -145,7 +145,7 @@ const api = {
     const a = (scanning = new AbortController());
     try {
       const roots = job.roots === 'computer' ? 'computer' : (job.roots ?? []).map(allowed);
-      return await scan({ roots, chunk: Number(job.chunk), sizes: job.sizes ?? [], inner: job.inner ?? [] }, (p) => win?.webContents.send('scan', p), a.signal);
+      return await scanDisk({ roots, chunk: Number(job.chunk), sizes: job.sizes ?? [], inner: job.inner ?? [] }, (p) => win?.webContents.send('scan', p), a.signal);
     } finally { if (scanning === a) scanning = null; }
   },
   cancelScan() { scanning?.abort(); },
@@ -219,9 +219,12 @@ function open() {
     if (dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Keep going', 'Quit'], defaultId: 0, cancelId: 0, message: `${live === 1 ? 'A transfer is' : `${live} transfers are`} still running.`, detail: 'If you quit now, it carries on from the same place next time.' }) === 0) e.preventDefault(); else quitting = true;
   });
   win.on('closed', () => { win = null; });
+  // ALX_SMOKE: start, check the interface drew something, say so and quit. CI uses it on the built app.
+  if (process.env.ALX_SMOKE) win.webContents.once('did-finish-load', () => setTimeout(() => void win.webContents.executeJavaScript('document.getElementById("root")?.children.length ?? 0').then((n) => { console.log(n ? 'ALEXANDARR STARTED' : 'ALEXANDARR EMPTY PAGE'); app.exit(n ? 0 : 1); }), 4000));
   void win.loadURL('app://ui/');
 }
 
+if (process.env.ALX_SMOKE) process.on('uncaughtException', (e) => { console.error(e); app.exit(1); });
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 app.on('window-all-closed', () => app.quit());
 app.on('web-contents-created', (_e, c) => c.session.setPermissionRequestHandler((_w, p, ok) => ok(p === 'clipboard-sanitized-write')));

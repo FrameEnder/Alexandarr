@@ -74,11 +74,13 @@ jobs:
         working-directory: desktop
       - run: npx electron-builder --linux --publish never -c.extraMetadata.version=$VERSION
         working-directory: desktop
-      - name: The AppImage starts and stays up
+      - name: The AppImage starts and draws its window
         run: |
           chmod +x dist/Alexandarr.AppImage
-          APPIMAGE_EXTRACT_AND_RUN=1 timeout 20 xvfb-run -a dist/Alexandarr.AppImage --no-sandbox && code=$? || code=$?
-          test "$code" = 124
+          # An error dialog keeps the app running, so being alive isn't enough: the app must say it drew the page.
+          APPIMAGE_EXTRACT_AND_RUN=1 ALX_SMOKE=1 timeout 60 xvfb-run -a dist/Alexandarr.AppImage --no-sandbox > smoke.log 2>&1 || true
+          cat smoke.log | tail -20
+          grep -q 'ALEXANDARR STARTED' smoke.log
         working-directory: desktop
       - uses: actions/upload-artifact@v4
         with:
