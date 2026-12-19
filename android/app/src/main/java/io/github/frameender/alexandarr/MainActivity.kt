@@ -240,7 +240,11 @@ class MainActivity : Activity() {
         return cur
     }
     /** Save folders are only ones this app was given, with write access. */
-    private fun owned(root: String): String { if (contentResolver.persistedUriPermissions.none { it.uri.toString() == root && it.isWritePermission }) throw Fatal("Choose that save folder again."); return root }
+    /** Folders this app was given with write access, or folders inside one (the download folder's, say). */
+    private fun owned(root: String): String {
+        if (contentResolver.persistedUriPermissions.none { it.isWritePermission && (it.uri.toString() == root || root.startsWith(it.uri.toString() + "/document/")) }) throw Fatal("Choose that folder again.")
+        return root
+    }
     private fun external(u: String) { if (u.startsWith("https://") || u.startsWith("http://")) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
 
     /** Opens a system picker and waits for the choice. Called off the main thread. */
@@ -366,6 +370,7 @@ class MainActivity : Activity() {
                 try { return sc.run(roots, o.getLong("chunk"), sizes, inner) { event("scan", it.toString()) }.toString() } finally { if (scanning === sc) scanning = null }
             }
             "cancelScan" -> scanning?.stop = true
+            "listFolders" -> { if (c.downloadDir.isEmpty()) return "[]"; return Scan(app.disk).folders(app.disk.ensure(c.downloadDir, "")).toString() }
             "linkLocal" -> {
                 val l = a.getJSONArray(0)
                 val list = (0 until l.length()).map { l.getJSONObject(it) }.map { it.put("ref", resolveFound(it.getString("path"))) }

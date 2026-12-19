@@ -4,6 +4,7 @@ import { api, ago, count, date, native, useGet } from './api';
 import { A, Empty, Ext, Icon, Loading, useAction, useApp } from './kit';
 import { folderFor, type Folders, PRESETS, presetFolders } from './folders';
 import type { Check, ClientSettings, FullGame, Version } from './types';
+import { autoPlatformDirs, foundText } from './platformsetup';
 
 // ---- Verified dumps ----
 
@@ -90,23 +91,31 @@ export function FolderSettings({ s, set }: { s: ClientSettings; set: (s: ClientS
       <button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}><Icon n={open ? 'up' : 'down'} s={16} />{open ? 'Hide' : 'Change'} the folder for each platform</button>
       {open && <div className="plat-folders">{platforms.map((p) => <label key={p}><span>{p}</span><input defaultValue={folderFor(f, p)} placeholder="Download folder" onBlur={(e) => { const v = e.target.value.trim(); if (v !== folderFor(f, p)) void save({ ...f, preset: 'custom', map: { ...f.map, [p]: v } }); }} /></label>)}</div>}
     </>}
-    {native?.pickFolder && <InstallDirs f={f} platforms={platforms} save={save} />}
+    {native?.pickFolder && <InstallDirs s={s} set={set} f={f} platforms={platforms} save={save} />}
   </div>;
 }
 
 /** A folder of its own for any platform, anywhere on the device, such as another drive or an SD card. */
-function InstallDirs({ f, platforms, save }: { f: Folders; platforms: string[]; save: (n: Folders, msg?: string) => Promise<unknown> }) {
+function InstallDirs({ s, set, f, platforms, save }: { s: ClientSettings; set: (s: ClientSettings) => void; f: Folders; platforms: string[]; save: (n: Folders, msg?: string) => Promise<unknown> }) {
+  const { toast } = useApp();
   const dirs = f.dirs ?? {};
   const free = platforms.filter((p) => !dirs[p]);
   const [pick, setPick] = useState('');
   const run = useAction();
-  const choose = (p: string) => run.do(async () => { const r = await native!.pickFolder!(`Choose where ${p} games go`); if (r) { await save({ ...f, dirs: { ...dirs, [p]: r } }, `${p} games go to ${r.label} now`); setPick(''); } });
+  // A new download folder: see which platform folders it already has.
+  useEffect(() => {
+    if (f.dirsFrom === s.downloadDir) return;
+    void autoPlatformDirs(platforms).then((r) => { if (r) { set(r.s); if (r.added.length) toast(foundText(r.added)); } }).catch(() => {});
+  }, [s.downloadDir]);
+  const again = () => run.do(async () => { const r = await autoPlatformDirs(platforms, true); if (r) { set(r.s); toast(r.added.length ? foundText(r.added) : 'No other platform folders in the download folder'); } });
+  const choose = (p: string) => run.do(async () => { const r = await native!.pickFolder!(`Choose where ${p} games go`); if (r) { await save({ ...f, dirs: { ...dirs, [p]: { ...r } } }, `${p} games go to ${r.label} now`); setPick(''); } });
   return <div className="field installdirs"><span>Install folders by platform</span>
     <small>Games for these platforms go straight to the folder you choose, instead of the download folder. {f.preset !== 'none' && 'The platform folder name above isn’t added.'}</small>
-    {Object.entries(dirs).sort(([a], [b]) => a.localeCompare(b)).map(([p, d]) => <div key={p} className="picked"><span><b>{p}</b><code>{d.label}</code></span>
+    {Object.entries(dirs).sort(([a], [b]) => a.localeCompare(b)).map(([p, d]) => <div key={p} className="picked"><span><b>{p}</b><code>{d.label}</code>{d.auto && <small className="soft">Found in the download folder</small>}</span>
       <span className="btns"><button disabled={run.busy} onClick={() => choose(p)}>Change</button><button disabled={run.busy} onClick={() => { const n = { ...dirs }; delete n[p]; void save({ ...f, dirs: n }, `${p} games go to the download folder again`); }}>Remove</button></span></div>)}
     {free.length > 0 && <div className="inline"><select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Platform"><option value="">Choose a platform</option>{free.map((p) => <option key={p}>{p}</option>)}</select>
       <button disabled={!pick || run.busy} onClick={() => choose(pick)}>Choose its folder</button></div>}
+    {native?.listFolders && <div className="btns"><button disabled={run.busy} onClick={again}>Look for platform folders in the download folder</button></div>}
   </div>;
 }
 

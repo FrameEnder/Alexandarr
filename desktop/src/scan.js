@@ -91,4 +91,24 @@ async function scan({ roots, chunk, sizes, inner }, progress = () => {}, signal)
   return found;
 }
 
-module.exports = { scan, computer };
+/**
+ * The folders under root, a few levels down, with how many files of each extension they hold. Only names are
+ * read, so this is quick even on a big drive. Used to recognise platform folders.
+ */
+async function folders(root, depth = 3) {
+  const out = [];
+  const walk = async (dir, rel, left) => {
+    if (out.length >= 3000) return;
+    let ents;
+    try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    const exts = {};
+    let files = 0;
+    for (const e of ents) if (e.isFile() && files++ < 400) { const m = /\.([a-z0-9]{1,5})$/i.exec(e.name); if (m) exts[m[1].toLowerCase()] = (exts[m[1].toLowerCase()] ?? 0) + 1; }
+    if (rel) out.push({ rel, root: dir, exts, files });
+    if (left > 0) for (const e of ents) if (e.isDirectory() && !e.name.startsWith('.') && !SKIP.has(e.name.toLowerCase())) await walk(path.join(dir, e.name), rel ? `${rel}/${e.name}` : e.name, left - 1);
+  };
+  await walk(root, '', depth);
+  return out;
+}
+
+module.exports = { scan, computer, folders };

@@ -105,17 +105,18 @@ function Activity() {
   return <div className="table stack"><table><tbody>{data.map((a, i) => <tr key={i}><td>{ago(a.at)}</td><td><b>{a.by}</b></td><td>{a.action.replace(/_/g, ' ')}</td><td>{a.detail}</td></tr>)}</tbody></table></div>;
 }
 
-export function AdminPage() {
+/** Admin pages. The lower screen's settings pass its own tab, so moving between them doesn't leave that screen. */
+export function AdminPage({ at, go }: { at?: string; go?: (t: string) => void }) {
   const { q } = useRoute();
-  const tab = q.get('tab') ?? 'overview';
+  const tab = at ?? q.get('tab') ?? 'overview';
   const tabs: [string, string][] = [['overview', 'Overview'], ['accounts', 'Accounts'], ['settings', 'Settings'], ['dumps', 'Verified dumps'], ['activity', 'Activity']];
-  return <div className="wrap narrow"><h1>Admin</h1><div className="tabs main">{tabs.map(([k, n]) => <A key={k} aria-selected={k === tab} to={`/admin?tab=${k}`}>{n}</A>)}</div>{tab === 'overview' && <Overview />}{tab === 'accounts' && <Users />}{tab === 'settings' && <Settings />}{tab === 'dumps' && <DumpsAdmin />}{tab === 'activity' && <Activity />}</div>;
+  return <div className="wrap narrow"><h1>Admin</h1><div className="tabs main">{tabs.map(([k, n]) => go ? <button key={k} aria-selected={k === tab} onClick={() => go(k)}>{n}</button> : <A key={k} aria-selected={k === tab} to={`/admin?tab=${k}`}>{n}</A>)}</div>{tab === 'overview' && <Overview />}{tab === 'accounts' && <Users />}{tab === 'settings' && <Settings />}{tab === 'dumps' && <DumpsAdmin />}{tab === 'activity' && <Activity />}</div>;
 }
 
 // ---- Your account, and this device ----
 interface Key { id: number; name: string; prefix: string; created_at: number; last_used_at: number | null; current: boolean }
 
-function Device() {
+export function Device() {
   const { toast } = useApp();
   const [s, set] = useState<ClientSettings | null>(null);
   const [u, setU] = useState<UpdateInfo | null>(null);
@@ -139,7 +140,8 @@ function Device() {
     </div></>;
 }
 
-export function AccountPage() {
+/** Your account. part 'account' leaves out this device and cloud saves, which the lower screen shows apart. */
+export function AccountPage({ part }: { part?: 'account' }) {
   const { me, signOut } = useApp();
   const { data: keys, error, reload } = useGet<Key[]>('/me/keys');
   const [name, set] = useState('');
@@ -149,8 +151,8 @@ export function AccountPage() {
   const run = useAction();
   return <div className="wrap narrow"><h1>{me.username}</h1><p className="soft">{ROLE.find((r) => r[0] === me.role)![1]} since {new Date(me.created_at * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'long' })}</p>
     <RaAccount />
-    {native && <Device />}
-    <CloudSaves />
+    {native && !part && <Device />}
+    {!part && <CloudSaves />}
     <ControllerSettings />
     <h2 className="sec">API keys</h2><p className="soft">A key signs an app or script in as you. Make one per device, so you can revoke one without the others.</p>
     <form className="inline" onSubmit={(e) => { e.preventDefault(); void run.do(async () => { setMade(await api('POST', '/me/keys', { name })); set(''); await reload(); }); }}><input required placeholder="Name, such as Living room PC" aria-label="Key name" value={name} onChange={(e) => set(e.target.value)} /><button className="primary" disabled={run.busy}>Create key</button></form>

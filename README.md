@@ -97,9 +97,15 @@ In the apps, **Account, This device, Folders by platform** sorts downloads into 
 
 Under **Account → This device → Install folders by platform** you can give any platform a folder of its own anywhere on the device, such as another drive or an SD card. Games for that platform download straight into it instead of the download folder.
 
+The app also looks at the download folder for platform folders that are already there, such as `roms/gba`, `Nintendo - GameCube`, `Sony - PlayStation 2 (Redump)`, or a folder full of `.nsp` files. It makes them those platforms' install folders. Folder names from ES-DE, Batocera, No-Intro and Redump, and emulator names, are recognised, along with file extensions that belong to one platform. Only names are read, so this is quick. It runs when the app starts and whenever the download folder changes, and only fills in platforms you haven't set. If you change the download folder, the folders it set up from the old one are replaced. **Look for platform folders in the download folder** runs it again by hand.
+
 ### Games already here
 
 **Account → This device → Games already here** looks through a folder, or on the desktop app through the whole computer (home folder, other drives and mounted disks), for copies of the server's games. They're found by checksum, whatever they're called: single files, whole game folders, and ROMs that the server keeps inside an archive. Only files the same size as one on the server get read, and only past the first 8 MB when that part matches, so even a big drive goes quickly. Pick which ones to mark as installed. A game found in more than one place is listed with each place, and its library page shows them all. Each can be deleted, or forgotten while leaving the files alone. You can also have the app look in your chosen folders and install folders each time it starts.
+
+### Settings on the lower screen (AYN Thor and other dual-screen devices)
+
+Start, or tapping Settings, opens every setting on the lower screen, in sections: Screens, This device, Cloud saves, Account, and Server for admins. LB and RB switch sections; for admins, LT and RT move between the server pages.
 
 ## Cloud saves
 

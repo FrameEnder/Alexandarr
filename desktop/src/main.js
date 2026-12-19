@@ -8,7 +8,7 @@ const { Worker } = require('node:worker_threads');
 const http = require('./net');
 const update = require('./update');
 const saves = require('./saves');
-const { scan } = require('./scan');
+const { scan, folders: listFolders } = require('./scan');
 const { scan, subfolder } = require('./transfers');
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -54,7 +54,8 @@ const ludDir = () => path.join(app.getPath('userData'), 'ludusavi');
 const allow = (root) => { const r = path.resolve(String(root)); cfg.saveRoots = [...new Set([...(cfg.saveRoots ?? []), r])]; save(); return { root: r, label: r }; };
 const allowed = (root) => {
   const r = path.resolve(String(root));
-  if (!(cfg.saveRoots ?? []).includes(r) && !r.startsWith(ludDir() + path.sep)) throw new Error('Choose that save folder again.');
+  const inDownloads = cfg.downloadDir && r.startsWith(path.resolve(cfg.downloadDir) + path.sep);
+  if (!(cfg.saveRoots ?? []).includes(r) && !inDownloads && !r.startsWith(ludDir() + path.sep)) throw new Error('Choose that folder again.');
   return r;
 };
 let release;
@@ -148,6 +149,7 @@ const api = {
     } finally { if (scanning === a) scanning = null; }
   },
   cancelScan() { scanning?.abort(); },
+  listFolders: () => listFolders(path.resolve(cfg.downloadDir)),
   linkLocal: (list) => engine('link', list.map((o) => ({ ...o, server: cfg.current }))),
   saveFolderHints: (paths) => saves.existing((paths ?? []).map(String)),
   useSaveFolder(p) { const [r] = saves.existing([String(p)]); if (!r) throw new Error("That folder isn't on this computer."); return allow(r); },

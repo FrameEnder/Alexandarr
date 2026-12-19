@@ -34,6 +34,22 @@ class Scan(private val disk: Disk) {
         return out
     }
 
+    /** The folders under root, a few levels down, with how many files of each extension they hold. Names only. */
+    fun folders(root: String, depth: Int = 3): JSONArray {
+        val out = JSONArray()
+        fun walk(dir: String, rel: String, left: Int) {
+            if (out.length() >= 3000) return
+            val ents = try { disk.entries(dir) } catch (_: Exception) { return }
+            val exts = JSONObject()
+            var files = 0
+            for ((name, _, isDir) in ents) if (!isDir && files++ < 400) Regex("""\.([a-z0-9]{1,5})$""", RegexOption.IGNORE_CASE).find(name)?.let { val e = it.groupValues[1].lowercase(); exts.put(e, exts.optInt(e) + 1) }
+            if (rel.isNotEmpty()) out.put(JSONObject().put("rel", rel).put("root", dir).put("exts", exts).put("files", files))
+            if (left > 0) for ((name, ref, isDir) in ents.sortedBy { it.first }) if (isDir && !name.startsWith(".")) walk(ref, if (rel.isEmpty()) name else "$rel/$name", left - 1)
+        }
+        walk(root, "", depth)
+        return out
+    }
+
     private fun whole(ref: String, size: Long, chunk: Long, buf: ByteArray, firsts: Set<String>): String? {
         val all = MessageDigest.getInstance("SHA-256")
         disk.read(ref).use { h ->

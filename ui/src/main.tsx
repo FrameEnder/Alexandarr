@@ -14,6 +14,7 @@ import { DiscoverPage, LibraryPage, ShelfView, ShelvesPage } from './library';
 import { GamePage, HomePage, SearchPage, StoreBar } from './store';
 import { startSaveSync } from './saves';
 import { startAutoFind } from './found';
+import { autoPlatformDirs, foundText } from './platformsetup';
 import type { Me, Probe, Saved, ServerInfo, Transfer, UpdateInfo } from './types';
 
 const Mark = ({ s = 34 }: { s?: number }) => <img src="./icon.svg" width={s} height={s} alt="" />;
@@ -71,7 +72,7 @@ function Shell({ me, server, signOut }: { me: Me; server: ServerInfo; signOut: (
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const toast = useCallback((m: string, bad?: boolean) => { const id = Date.now() + Math.random(); setToasts((t) => [...t.slice(-2), { id, m: m.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), bad }]); setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), bad ? 8000 : 4000); }, []);
   useEffect(() => { void mover.transfers().then(setT); return mover.onTransfers(setT); }, []);
-  useEffect(() => { startSaveSync(); startAutoFind(); }, []);
+  useEffect(() => { startSaveSync(); startAutoFind(); void autoPlatformDirs(server.platforms).then((r) => { if (r?.added.length) toast(foundText(r.added)); }).catch(() => {}); }, []);
   useEffect(() => { scrollTo(0, 0); document.title = server.name; }, [path, server.name]);
   useEffect(() => { if (native) void native.settings().then((s) => (s.autoCheck ? native!.checkUpdate() : null)).then((u) => { if (u?.available) setUpdate(u); }).catch(() => {}); }, []);
   if (screen !== 'single') return <AppCtx.Provider value={{ me, server, transfers, toast, signOut }}>{screen === 'top' ? <DualTop /> : <DualBottom />}<div className="toasts" role="status">{toasts.map((t) => <p key={t.id} className={t.bad ? 'bad' : ''}>{t.m}</p>)}</div></AppCtx.Provider>;

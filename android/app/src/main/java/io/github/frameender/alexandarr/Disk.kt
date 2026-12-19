@@ -42,6 +42,8 @@ interface Disk {
     fun label(ref: String): String
     /** Files under a folder, down to `depth` levels, with paths relative to it. Empty when there are none. */
     fun tree(folder: String, depth: Int): List<Item>
+    /** A folder's entries: name, ref and whether each is a folder. */
+    fun entries(folder: String): List<Triple<String, String, Boolean>>
     /** Replaces a file's contents. */
     fun overwrite(ref: String, data: ByteArray)
     class Handle(val channel: FileChannel, private val close: Closeable) : Closeable {
@@ -140,6 +142,7 @@ class SafDisk(private val c: Context) : Disk {
         walk(root(Uri.parse(folder)), "", depth)
         return out
     }
+    override fun entries(folder: String) = list(root(Uri.parse(folder))).map { Triple(it.name, it.uri.toString(), it.dir) }
     override fun overwrite(ref: String, data: ByteArray) { (r.openOutputStream(Uri.parse(ref), "wt") ?: throw java.io.FileNotFoundException(ref)).use { it.write(data) } }
 
     companion object { const val PART = ".alxpart" }
@@ -168,4 +171,5 @@ class FileDisk : Disk {
         return f.walkTopDown().maxDepth(depth + 1).filter { it.isFile }.map { Item(it.relativeTo(f).invariantSeparatorsPath, it.length(), it.lastModified(), it.path) }.sortedBy { it.path }.toList()
     }
     override fun overwrite(ref: String, data: ByteArray) = File(ref).writeBytes(data)
+    override fun entries(folder: String) = (File(folder).listFiles() ?: emptyArray()).map { Triple(it.name, it.path, it.isDirectory) }
 }

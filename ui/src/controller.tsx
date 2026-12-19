@@ -4,6 +4,8 @@ import { startGame } from './retro';
 import { Cover, Field, Icon, Md, mover, useAction, useApp, useRoute, Wide } from './kit';
 import { focus, focusFirst, forceOn, onPad, onStick, setMode, usePad, usePadMode, type Mode } from './pad';
 import { Player } from './library';
+import { AccountPage, AdminPage, Device } from './admin';
+import { CloudSaves } from './cloud';
 import type { ClientSettings, FullGame, Game, Home, Page, Transfer } from './types';
 
 export const K = ({ children }: { children: string }) => <kbd className={children.length > 1 ? 'k w' : 'k'}>{children}</kbd>;
@@ -144,7 +146,7 @@ export function DualBottom() {
   return <div className="ds" style={{ ['--cols' as string]: cols }}>
     <header className="ds-tabs" role="tablist"><K>LB</K>{TABS.map(([k, n]) => <button key={k} role="tab" tabIndex={-1} aria-selected={k === tab} onClick={() => { show(null); setTab(k); }}>{n}</button>)}<K>RB</K></header>
     <div className="ds-main">{open !== null ? <DsGame id={open} back={() => show(null)} /> : tab === 'downloads' ? <DsDownloads /> : tab === 'search' ? <DsSearch {...grid} /> : <DsList key={tab} tab={tab} {...grid} />}</div>
-    <footer className="ds-hints"><Hint k={['A']}>{open !== null ? 'Select' : 'Open'}</Hint><Hint k={['B']}>Back</Hint>{open !== null ? <Hint k={['X']}>Download</Hint> : <Hint k={['LT', 'RT']}>Zoom</Hint>}<Hint k={['Y']}>Search</Hint><Hint k={['Start']}>Settings</Hint></footer>
+    <footer className="ds-hints"><Hint k={['A']}>{open !== null ? 'Select' : 'Open'}</Hint><Hint k={['B']}>Back</Hint>{open !== null ? <Hint k={['X']}>Download</Hint> : <Hint k={['LT', 'RT']}>Zoom</Hint>}<Hint k={['Y']}>Search</Hint><button className="ds-hintbtn" tabIndex={-1} onClick={() => setMenu(true)}><Hint k={['Start']}>Settings</Hint></button></footer>
     {menu && <DsSettings cols={cols} zoom={zoom} onClose={() => setMenu(false)} />}
   </div>;
 }
@@ -223,27 +225,47 @@ function DsGame({ id, back }: { id: number; back: () => void }) {
 }
 
 /** Start on the lower screen: settings that matter on a handheld. B or Start closes it. */
+type DsTab = 'screen' | 'device' | 'saves' | 'account' | 'server';
+/** Every setting, on the lower screen: its own, this device's, cloud saves, the account and, for admins, the server. */
 function DsSettings({ cols, zoom, onClose }: { cols: number; zoom: (d: number) => void; onClose: () => void }) {
+  const { me } = useApp();
   const [s, set] = useState<ClientSettings | null>(null);
+  const [tab, setTab] = useState<DsTab>('screen');
+  const [admin, setAdmin] = useState('overview');
   const mode = usePadMode();
   const run = useAction();
   const r = useRef<HTMLDialogElement>(null);
-  useEffect(() => { if (native) void native.settings().then(set); }, []);
+  const body = useRef<HTMLDivElement>(null);
+  const tabs: [DsTab, string][] = [['screen', 'Screens'], ['device', 'This device'], ['saves', 'Cloud saves'], ['account', 'Account'], ...(me.role === 'admin' ? [['server', 'Server'] as [DsTab, string]] : [])];
+  useEffect(() => { if (native) void native.settings().then(set); }, [tab]);
   useEffect(() => { const d = r.current; if (!d) return; d.showModal(); setTimeout(() => focusFirst(d), 30); const c = (e: Event) => { e.preventDefault(); onClose(); }; d.addEventListener('cancel', c); return () => d.removeEventListener('cancel', c); }, []);
-  useEffect(() => onPad((b) => { if (b === 'start') { onClose(); return true; } return false; }), []);
+  const go = (t: DsTab) => { setTab(t); body.current?.scrollTo(0, 0); setTimeout(() => { const b = r.current?.querySelector<HTMLElement>(`.ds-sections [data-tab="${t}"]`); if (b) focus(b); }, 30); };
+  const cur = useRef(tab); cur.current = tab;
+  useEffect(() => onPad((b) => {
+    if (b === 'start') { onClose(); return true; }
+    if (b === 'lb' || b === 'rb') { const i = tabs.findIndex(([k]) => k === cur.current); go(tabs[(i + (b === 'rb' ? 1 : tabs.length - 1)) % tabs.length][0]); return true; }
+    if ((b === 'lt' || b === 'rt') && cur.current === 'server') { const l = ['overview', 'accounts', 'settings', 'dumps', 'activity']; setAdmin((a) => l[(l.indexOf(a) + (b === 'rt' ? 1 : l.length - 1)) % l.length]); return true; }
+    return false;
+  }), [me.role]);
   const save = (p: Partial<ClientSettings>) => run.do(async () => set(await native!.setSettings(p)));
   const row = (label: string, on: boolean, act: () => void, note?: string) => <button className={`ds-set${on ? ' on' : ''}`} role="switch" aria-checked={on} onClick={act}><span><b>{label}</b>{note && <small>{note}</small>}</span><i /></button>;
-  return <dialog ref={r} className="ds-menu" aria-label="Settings">
-    <h2>Settings</h2>
-    <div className="ds-sets">
-      <div className="ds-size"><span><b>Cover size</b><small>LT and RT change it too</small></span><button onClick={() => zoom(1)} aria-label="Smaller">−</button><output>{SIZES.length - SIZES.indexOf(cols)} of {SIZES.length}</output><button onClick={() => zoom(-1)} aria-label="Bigger">+</button></div>
-      {s && <>
-        {row('Use both screens', !!s.dual, () => save({ dual: !s.dual }), 'Off goes back to the full app on one screen')}
-        {row('Swap the screens', !!s.swapScreens, () => save({ swapScreens: !s.swapScreens }))}
-        {row('Full screen', !!s.fullScreen, () => save({ fullScreen: !s.fullScreen }), 'Hide the status and navigation bars')}
-        <button className="ds-set" onClick={() => run.do(async () => set(await native!.pickDownloadDir()))}><span><b>Download folder</b><small>{s.downloadDir || 'Not chosen yet'}</small></span></button>
-      </>}
-      {row('Controller always on', mode !== 'auto' && mode !== 'off', () => setMode(mode === 'on' ? 'auto' : 'on'))}
+  return <dialog ref={r} className="ds-menu ds-full" aria-label="Settings">
+    <header><h2>Settings</h2><div className="ds-sections" role="tablist">{tabs.map(([k, n]) => <button key={k} role="tab" data-tab={k} aria-selected={k === tab} onClick={() => go(k)}>{n}</button>)}</div>
+      <small className="soft">LB and RB switch sections{tab === 'server' ? ', LT and RT the server pages' : ''}. Start closes.</small></header>
+    <div className="ds-body" ref={body}>
+      {tab === 'screen' && <div className="ds-sets">
+        <div className="ds-size"><span><b>Cover size</b><small>LT and RT change it too</small></span><button onClick={() => zoom(1)} aria-label="Smaller">−</button><output>{SIZES.length - SIZES.indexOf(cols)} of {SIZES.length}</output><button onClick={() => zoom(-1)} aria-label="Bigger">+</button></div>
+        {s && <>
+          {row('Use both screens', !!s.dual, () => save({ dual: !s.dual }), 'Off goes back to the full app on one screen')}
+          {row('Swap the screens', !!s.swapScreens, () => save({ swapScreens: !s.swapScreens }))}
+          {row('Full screen', !!s.fullScreen, () => save({ fullScreen: !s.fullScreen }), 'Hide the status and navigation bars')}
+        </>}
+        {row('Controller always on', mode !== 'auto' && mode !== 'off', () => setMode(mode === 'on' ? 'auto' : 'on'))}
+      </div>}
+      {tab === 'device' && native && <Device />}
+      {tab === 'saves' && <CloudSaves />}
+      {tab === 'account' && <AccountPage part="account" />}
+      {tab === 'server' && <AdminPage at={admin} go={setAdmin} />}
     </div>
     <footer><button className="primary" onClick={onClose}>Done</button></footer>
   </dialog>;

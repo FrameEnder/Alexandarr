@@ -9,13 +9,15 @@ export interface Folders {
   /** A game that is one file goes straight into its platform folder, not into a folder of its own. */
   flat: boolean;
   /** Platform name to a folder chosen on this device, used instead of the download folder. */
-  dirs?: Record<string, { root: string; label: string }>;
+  dirs?: Record<string, { root: string; label: string; /** Set up from a folder found in the download folder. */ auto?: boolean }>;
+  /** The download folder that install folders were last looked for in. */
+  dirsFrom?: string;
   /** Folders looked through for games that are already here. */
   scan?: { folders: { root: string; label: string }[]; auto: boolean };
 }
 
 // ES-DE's system folders. EmuDeck and RetroDECK use the same names.
-const ESDE: Record<string, string> = {
+export const ESDE: Record<string, string> = {
   'PC (Windows)': 'windows', Linux: 'linux', macOS: 'macintosh', DOS: 'dos', Android: 'android',
   PlayStation: 'psx', 'PlayStation 2': 'ps2', 'PlayStation 3': 'ps3', 'PlayStation 4': 'ps4', 'PlayStation 5': 'ps5', 'PlayStation Portable': 'psp', 'PlayStation Vita': 'psvita',
   Xbox: 'xbox', 'Xbox 360': 'xbox360', 'Xbox One': 'xboxone', 'Xbox Series X|S': 'xboxseries',
@@ -29,7 +31,7 @@ const ESDE: Record<string, string> = {
 };
 
 // Batocera's folders, also used by Knulli and close to ROCKNIX.
-const BATOCERA: Record<string, string> = {
+export const BATOCERA: Record<string, string> = {
   ...ESDE, GameCube: 'gamecube', 'Nintendo 3DS': '3ds', 'SG-1000': 'sg1000', 'TurboGrafx-16': 'pcengine', 'Atari Lynx': 'lynx', 'Atari Jaguar': 'jaguar',
   WonderSwan: 'wswan', 'WonderSwan Color': 'wswanc', macOS: 'macos', 'PC (Windows)': 'windows', 'Nintendo Switch 2': 'switch',
 };

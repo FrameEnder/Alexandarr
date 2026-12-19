@@ -30,7 +30,10 @@ const put = (k: string, s: Omit<Status, 'at'>) => { status.set(k, { ...s, at: Da
 export const saveStatus = (k: string) => status.get(k);
 export const lastSync = () => lastRun;
 export function onSaveStatus(f: () => void) { subs.add(f); return () => { subs.delete(f); }; }
-export const canSync = () => !!native?.saveList && native.screen !== 'bottom';
+/** This app can read and write save folders. */
+export const canSync = () => !!native?.saveList;
+/** Only one screen syncs on its own. */
+const syncsAlone = () => canSync() && native!.screen !== 'bottom';
 
 export async function loadConfig(): Promise<SaveConfig> { return { ...blankConfig(), ...((await native?.settings())?.saves ?? {}) }; }
 let saving = Promise.resolve();
@@ -179,7 +182,7 @@ export async function resolve(key: string, choice: 'mine' | 'cloud') { const r =
 let timer = 0;
 /** Starts syncing on its own, if the person wants that. */
 export function startSaveSync() {
-  if (!canSync() || timer) return;
+  if (!syncsAlone() || timer) return;
   const tick = () => void loadConfig().then((c) => { if (c.auto && (c.folders.length || c.links.length || c.ludusavi.length)) return syncAll(); }).catch(() => {});
   tick();
   timer = window.setInterval(tick, 10 * 60 * 1000);

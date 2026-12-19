@@ -93,6 +93,8 @@ export interface Native extends Mover {
   /** Looks through folders ('computer' on desktop for the usual places) for files with these sizes and first chunks. */
   scanFiles?(job: { roots: string[] | 'computer' } & import('./scanmatch').Probe): Promise<import('./scanmatch').Found[]>;
   cancelScan?(): Promise<void>;
+  /** The folders in the download folder, a few levels down, with file counts by extension. */
+  listFolders?(): Promise<import('./platformdirs').Dir[]>;
   onScan?(cb: (p: { files: number; found: number; at: string }) => void): () => void;
   /** Marks found games as installed at their paths. */
   linkLocal?(list: { version_id: number; game_id: number; title: string; size: number; path: string; label: string }[]): Promise<string[]>;
