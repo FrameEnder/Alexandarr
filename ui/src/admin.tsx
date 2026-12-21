@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
+import type { Check } from './types';
 import { ago, api, bytes, count, img, native, useGet } from './api';
 import { A, Confirm, Copy, Dialog, Empty, Field, Loading, Menu, useAction, useApp, useRoute } from './kit';
 import { reasonName } from './store';
+import { CheckBadge } from './retro';
 import { ControllerSettings } from './controller';
 import { CloudSaves } from './cloud';
 import { FindInstalled } from './found';
@@ -87,22 +89,44 @@ function Settings() {
     <footer className="sticky"><button type="button" disabled={!Object.keys(d).length} onClick={() => put({})}>Undo changes</button><button className="primary" disabled={!Object.keys(d).length || run.busy}>Save settings</button></footer></form>;
 }
 
-interface DupCopy { version_id: number; game_id: number; title: string; platform: string; label: string; size: number; created_at: number; game_versions: number; uploader: string }
-/** Games uploaded more than once with the very same files: the oldest copy stays, the others can go. */
+interface DupCopy { version_id: number; game_id: number; title: string; platform: string; label: string; size: number; created_at: number; game_versions: number; uploader: string; name: string; check?: Check; differs?: number; pieces?: number }
+interface DupGroup { key: string; copies: DupCopy[] }
+
+/** One group of same-named copies whose contents differ: the admin picks the one to keep. */
+function Similar({ g, clean, busy }: { g: DupGroup; clean: (key: string, keep: number) => void; busy: boolean }) {
+  // A verified dump is the obvious keeper; otherwise the oldest, which has its artwork and history.
+  const verified = g.copies.filter((c) => c.check?.state === 'verified');
+  const [keep, setKeep] = useState((verified.length === 1 ? verified[0] : g.copies[0]).version_id);
+  const piece = (n: number) => bytes(Math.min(n * 8 * 1024 * 1024, g.copies[0].size));
+  return <li className="similar">
+    <div><A to={`/game/${g.copies[0].game_id}`}><b>{g.copies[0].title}</b></A><small>{g.copies[0].platform}. Same file names and sizes, different contents.</small></div>
+    <div className="choose" role="radiogroup" aria-label={`Which copy of ${g.copies[0].title} to keep`}>{g.copies.map((c, i) => <label key={c.version_id} className="check">
+      <input type="radio" name={g.key} checked={keep === c.version_id} onChange={() => setKeep(c.version_id)} />
+      <span><span><b>Added {ago(c.created_at).toLowerCase()}</b>{c.title !== g.copies[0].title && ` as ${c.title}`}{c.uploader && ` by ${c.uploader}`}</span>
+        <small>{i === 0 ? 'The first copy' : c.differs === c.pieces ? 'Different from the first all the way through: likely another dump or a damaged copy' : `${c.differs} of ${c.pieces} pieces differ from the first (about ${piece(c.differs ?? 0)})`}</small>
+        <CheckBadge c={c.check} /></span></label>)}</div>
+    <button disabled={busy} onClick={() => clean(g.key, keep)}>Keep the chosen one, remove {g.copies.length === 2 ? 'the other' : 'the others'}</button>
+  </li>;
+}
+
+/** Games uploaded more than once: identical copies, and same-named ones whose contents differ. */
 function Duplicates({ changed }: { changed: () => void }) {
-  const { data, reload } = useGet<{ groups: { key: string; copies: DupCopy[] }[] }>('/admin/duplicates');
+  const { data, reload } = useGet<{ groups: DupGroup[]; similar: DupGroup[] }>('/admin/duplicates');
   const [all, setAll] = useState(false);
   const run = useAction();
-  if (!data?.groups.length) return null;
+  if (!data?.groups.length && !data?.similar.length) return null;
   const extra = data.groups.reduce((n, g) => n + g.copies.length - 1, 0);
-  const clean = (key?: string) => run.do(async () => { const r = await api<{ versions: number; games: number }>('POST', '/admin/duplicates/clean', key ? { key } : {}); await reload(); changed(); return r; }, key ? 'Removed the extra copy' : 'Removed every extra copy');
+  const clean = (key?: string, keep?: number) => run.do(async () => { await api('POST', '/admin/duplicates/clean', key ? { key, keep } : {}); await reload(); changed(); }, keep ? 'Kept the one you chose and removed the rest' : key ? 'Removed the extra copy' : 'Removed every extra copy');
   return <div className="panel stack dupes">
-    <div><b>{count(extra, 'game')} {extra === 1 ? 'is' : 'are'} in the archive twice</b>
+    {extra > 0 && <><div><b>{count(extra, 'game')} {extra === 1 ? 'is' : 'are'} in the archive twice</b>
       <p className="soft">These hold exactly the same files as a game added earlier, usually because an upload was sent again after its answer got lost. The earliest copy, with its artwork and history, stays. Favorites, played marks, collections, shelves and cloud saves on a copy move to the one that stays.</p></div>
     <ul>{(all ? data.groups : data.groups.slice(0, 6)).map((g) => <li key={g.key}>
       <div><A to={`/game/${g.copies[0].game_id}`}><b>{g.copies[0].title}</b></A><small>{g.copies[0].platform}, {bytes(g.copies[0].size)}. Kept: added {ago(g.copies[0].created_at).toLowerCase()}. {g.copies.length - 1 === 1 ? 'Copy' : 'Copies'}: added {g.copies.slice(1).map((c) => `${ago(c.created_at).toLowerCase()}${c.title !== g.copies[0].title ? ` as ${c.title}` : ''}`).join(', ')}.</small></div>
       <button disabled={run.busy} onClick={() => clean(g.key)}>Remove {g.copies.length === 2 ? 'the copy' : 'the copies'}</button></li>)}</ul>
-    <div className="btns">{data.groups.length > 6 && <button className="link" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${data.groups.length}`}</button>}<button className="primary" disabled={run.busy} onClick={() => clean()}>Remove all {extra} copies</button></div>
+    <div className="btns">{data.groups.length > 6 && <button className="link" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${data.groups.length}`}</button>}<button className="primary" disabled={run.busy} onClick={() => clean()}>Remove all {extra} copies</button></div></>}
+    {data.similar.length > 0 && <><div><b>{count(data.similar.length, 'game')} {data.similar.length === 1 ? 'looks' : 'look'} uploaded twice, but the files differ</b>
+      <p className="soft">Same file names and sizes, different contents: usually two different dumps of the same game, or a copy that got damaged on its way. They aren't removed along with exact copies. Choose the one to keep; a verified dump is picked for you when there is one.</p></div>
+    <ul>{data.similar.map((g) => <Similar key={g.key} g={g} clean={clean} busy={run.busy} />)}</ul></>}
   </div>;
 }
 

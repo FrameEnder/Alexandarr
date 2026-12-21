@@ -195,55 +195,113 @@ pub async fn audit(State(app): State<App>, u: User) -> Res<Json<Value>> {
     Ok(Json(Value::Array(v)))
 }
 
-/// Versions whose files are identical, grouped; each group oldest first. The oldest is the one kept.
-fn duplicate_groups(db: &rusqlite::Connection) -> Res<Vec<(String, Vec<i64>)>> {
-    use std::collections::BTreeMap;
-    let mut files: BTreeMap<i64, Vec<(i64, Vec<u8>)>> = BTreeMap::new();
-    let mut q = db.prepare("SELECT version_id,size,hashes FROM version_files")?;
+type Files = std::collections::BTreeMap<i64, Vec<(String, i64, Vec<u8>)>>;
+fn all_files(db: &rusqlite::Connection) -> Res<Files> {
+    let mut files = Files::new();
+    let mut q = db.prepare("SELECT version_id,path,size,hashes FROM version_files ORDER BY version_id,idx")?;
     let mut rows = q.query([])?;
-    while let Some(r) = rows.next()? { files.entry(r.get(0)?).or_default().push((r.get(1)?, r.get(2)?)); }
-    let mut by: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-    for (v, mut f) in files {
-        if f.iter().all(|x| x.0 == 0) { continue; }
-        f.sort();
-        let mut key = Vec::new();
-        for (s, h) in &f { key.extend(s.to_le_bytes()); key.extend(crate::files::sha256(h)); }
-        by.entry(crate::auth::hex(&crate::files::sha256(&key))).or_default().push(v);
-    }
+    while let Some(r) = rows.next()? { files.entry(r.get(0)?).or_default().push((r.get(1)?, r.get(2)?, r.get(3)?)); }
+    Ok(files)
+}
+fn oldest_first(db: &rusqlite::Connection, l: &mut [i64]) -> Res<()> {
+    let mut at = std::collections::HashMap::new();
+    for v in l.iter() { at.insert(*v, db.query_row("SELECT created_at FROM versions WHERE id=?", [v], |r| r.get::<_, i64>(0))?); }
+    l.sort_by_key(|v| (at[v], *v));
+    Ok(())
+}
+/// Groups of versions sharing a key, oldest first, keyed by the hash of what they share.
+fn groups_by(db: &rusqlite::Connection, files: &Files, key: impl Fn(&[(String, i64, Vec<u8>)]) -> Option<Vec<u8>>) -> Res<Vec<(String, Vec<i64>)>> {
+    let mut by: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
+    for (v, f) in files { if let Some(k) = key(f) { by.entry(crate::auth::hex(&crate::files::sha256(&k))).or_default().push(*v); } }
     let mut out = vec![];
-    for (k, mut l) in by.into_iter().filter(|(_, l)| l.len() > 1) {
-        let mut at = std::collections::HashMap::new();
-        for v in &l { at.insert(*v, db.query_row("SELECT created_at FROM versions WHERE id=?", [v], |r| r.get::<_, i64>(0))?); }
-        l.sort_by_key(|v| (at[v], *v));
-        out.push((k, l));
-    }
+    for (k, mut l) in by.into_iter().filter(|(_, l)| l.len() > 1) { oldest_first(db, &mut l)?; out.push((k, l)); }
     Ok(out)
 }
+/// Versions whose files are identical, grouped; each group oldest first. The oldest is the one kept.
+fn duplicate_groups(db: &rusqlite::Connection) -> Res<Vec<(String, Vec<i64>)>> {
+    groups_by(db, &all_files(db)?, |f| {
+        if f.iter().all(|x| x.1 == 0) { return None; }
+        let mut l: Vec<(i64, &[u8])> = f.iter().map(|x| (x.1, x.2.as_slice())).collect();
+        l.sort();
+        let mut k = b"same".to_vec();
+        for (s, h) in l { k.extend(s.to_le_bytes()); k.extend(crate::files::sha256(h)); }
+        Some(k)
+    })
+}
+/// Versions with the same file names and sizes whose contents differ: likely the same game uploaded twice from
+/// two different copies (another dump, a damaged copy). Not removed on their own; someone picks which to keep.
+fn similar_groups(db: &rusqlite::Connection) -> Res<Vec<(String, Vec<i64>)>> {
+    let exact: std::collections::HashSet<i64> = duplicate_groups(db)?.into_iter().flat_map(|g| g.1.into_iter().skip(1)).collect();
+    let files = all_files(db)?;
+    let g = groups_by(db, &files, |f| {
+        if f.iter().all(|x| x.1 == 0) { return None; }
+        let mut l: Vec<(String, i64)> = f.iter().map(|x| (x.0.rsplit('/').next().unwrap_or(&x.0).to_lowercase(), x.1)).collect();
+        l.sort();
+        Some(format!("names{l:?}").into_bytes())
+    })?;
+    // Leave out copies the exact cleaner already handles, and groups that are then down to one.
+    Ok(g.into_iter().map(|(k, l)| (k, l.into_iter().filter(|v| !exact.contains(v)).collect::<Vec<_>>())).filter(|(_, l)| l.len() > 1)
+        .filter(|(_, l)| { let a = &files[&l[0]]; l[1..].iter().any(|v| files[v].iter().zip(a).any(|(x, y)| x.2 != y.2)) }).collect())
+}
+/// How many 8 MB pieces of version b differ from version a, and how many there are.
+fn differing(files: &Files, a: i64, b: i64) -> (usize, usize) {
+    let (fa, fb) = (&files[&a], &files[&b]);
+    let mut by: std::collections::HashMap<(String, i64), &[u8]> = fa.iter().map(|x| ((x.0.rsplit('/').next().unwrap_or(&x.0).to_lowercase(), x.1), x.2.as_slice())).collect();
+    let (mut diff, mut all) = (0, 0);
+    for x in fb {
+        let h = by.remove(&(x.0.rsplit('/').next().unwrap_or(&x.0).to_lowercase(), x.1)).unwrap_or(&[]);
+        for (i, c) in x.2.chunks(32).enumerate() { all += 1; if h.get(i * 32..i * 32 + 32) != Some(c) { diff += 1; } }
+    }
+    (diff, all)
+}
 
-/// Games and versions added more than once: the same files uploaded again.
+fn copy_json(db: &rusqlite::Connection, v: i64) -> Res<Value> {
+    let mut c = db.query_row("SELECT v.id,v.game_id,g.title,g.platform,v.label,v.size,v.created_at,(SELECT COUNT(*) FROM versions x WHERE x.game_id=v.game_id),COALESCE(u.username,''),v.name FROM versions v JOIN games g ON g.id=v.game_id LEFT JOIN users u ON u.id=v.uploader_id WHERE v.id=?", [v],
+        |r| Ok(json!({"version_id": r.get::<_, i64>(0)?, "game_id": r.get::<_, i64>(1)?, "title": r.get::<_, String>(2)?, "platform": r.get::<_, String>(3)?, "label": r.get::<_, String>(4)?,
+            "size": r.get::<_, i64>(5)?, "created_at": r.get::<_, i64>(6)?, "game_versions": r.get::<_, i64>(7)?, "uploader": r.get::<_, String>(8)?, "name": r.get::<_, String>(9)?})))?;
+    c["check"] = crate::verify::check_json(db, v);
+    Ok(c)
+}
+
+/// Games added more than once: the same files uploaded again (groups), and copies with the same file names and
+/// sizes but different contents (similar), with how much of each differs from the first.
 pub async fn duplicates(State(app): State<App>, u: User) -> Res<Json<Value>> {
     u.need(Role::Admin)?;
     let db = app.db.get();
     let mut groups = vec![];
     for (key, l) in duplicate_groups(&db)? {
-        let mut copies = vec![];
-        for v in l {
-            copies.push(db.query_row("SELECT v.id,v.game_id,g.title,g.platform,v.label,v.size,v.created_at,(SELECT COUNT(*) FROM versions x WHERE x.game_id=v.game_id),COALESCE(u.username,'') FROM versions v JOIN games g ON g.id=v.game_id LEFT JOIN users u ON u.id=v.uploader_id WHERE v.id=?", [v],
-                |r| Ok(json!({"version_id": r.get::<_, i64>(0)?, "game_id": r.get::<_, i64>(1)?, "title": r.get::<_, String>(2)?, "platform": r.get::<_, String>(3)?, "label": r.get::<_, String>(4)?,
-                    "size": r.get::<_, i64>(5)?, "created_at": r.get::<_, i64>(6)?, "game_versions": r.get::<_, i64>(7)?, "uploader": r.get::<_, String>(8)?})))?);
-        }
-        groups.push(json!({"key": key, "copies": copies}));
+        groups.push(json!({"key": key, "copies": l.iter().map(|v| copy_json(&db, *v)).collect::<Res<Vec<_>>>()?}));
     }
-    Ok(Json(json!({"groups": groups})))
+    let files = all_files(&db)?;
+    let mut similar = vec![];
+    for (key, l) in similar_groups(&db)? {
+        let mut copies = vec![];
+        for v in &l {
+            let mut c = copy_json(&db, *v)?;
+            let (d, n) = differing(&files, l[0], *v);
+            c["differs"] = json!(d); c["pieces"] = json!(n);
+            copies.push(c);
+        }
+        similar.push(json!({"key": key, "copies": copies}));
+    }
+    Ok(Json(json!({"groups": groups, "similar": similar})))
 }
 
 #[derive(Deserialize)]
-pub struct Clean { key: Option<String> }
-/// Keeps the oldest copy in each group (or just the given group) and removes the rest. A game left with no
-/// versions goes too, after its favorites, played marks, collections and downloads move to the kept game.
+pub struct Clean { key: Option<String>, keep: Option<i64> }
+/// Keeps the oldest copy in each group (or just the given group) and removes the rest. For a group whose contents
+/// differ, key and keep (the version to keep) are both needed. A game left with no versions goes too, after its
+/// favorites, played marks, collections, shelves, saves and downloads move to the kept game.
 pub async fn clean_duplicates(State(app): State<App>, u: User, J(b): J<Clean>) -> Res<Json<Value>> {
     u.need(Role::Admin)?;
-    let groups = duplicate_groups(&app.db.get())?;
+    let mut groups = duplicate_groups(&app.db.get())?;
+    if let (Some(k), Some(keep)) = (&b.key, b.keep) {
+        let g = similar_groups(&app.db.get())?.into_iter().chain(groups.clone()).find(|g| &g.0 == k).ok_or_else(|| AppError::not_found("That group"))?;
+        if !g.1.contains(&keep) { return Err(AppError::bad("Keep one of the group's own copies.")); }
+        let mut l = vec![keep];
+        l.extend(g.1.into_iter().filter(|v| *v != keep));
+        groups = vec![(g.0, l)];
+    }
     let (mut versions, mut games, mut roots) = (0, 0, vec![]);
     for (key, l) in groups {
         if b.key.as_ref().is_some_and(|k| *k != key) { continue; }

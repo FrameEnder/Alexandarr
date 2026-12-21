@@ -138,6 +138,8 @@ Finishing an upload is safe to repeat. If an app misses the server's answer whil
 
 If duplicates were made before this (by v0.1.39 or earlier), **Admin → Overview** lists them. **Remove all copies** keeps the earliest of each, with its artwork, and moves favorites, played marks, collections, shelves and cloud saves from the copies to it.
 
+Copies with the same file names and sizes but different contents (two different dumps, or a copy damaged on its way) are listed apart. Each shows how many 8 MB pieces differ from the first and whether it matches No-Intro or Redump. They're never removed automatically: you pick the one to keep, and a verified dump is picked for you when there is one.
+
 ### Version-to-version savings
 
 When you upload a new version of a game that's already in the archive, the app first sends a checksum of each 8 MB piece. Pieces the earlier versions already hold are copied on the server instead of sent again, so a patch only uploads what changed. On Btrfs (UGREEN NAS volumes) and XFS the copy shares the same blocks on disk, so the unchanged parts take no extra space. Each version shows how much it shares, and the admin overview shows the total.

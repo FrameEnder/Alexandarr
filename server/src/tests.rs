@@ -587,3 +587,29 @@ async fn duplicates_already_made_are_found_and_cleaned() {
     assert_eq!(t.j("GET", &format!("/games/{keep}"), &sam, Value::Null).await.1["mine"]["favorite"], json!(true), "the favorite moved to the game that stayed");
     assert!(t.j("GET", "/admin/duplicates", &a, Value::Null).await.1["groups"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn same_names_with_different_contents_are_shown_and_kept_by_choice() {
+    let mut t = start();
+    let a = t.user("root", "admin");
+    let c = files::CHUNK as usize;
+    let mut rom = vec![5u8; c * 2 + 10];
+    let first = t.upload(&a, "A Link Between Worlds", &[("ALBW (USA).cci", rom.clone())]).await;
+    rom[c + 3] = 6; // one piece differs
+    let second = t.upload(&a, "A Link Between Worlds", &[("ALBW (USA).cci", rom)]).await;
+    assert_ne!(first, second);
+    let (_, d) = t.j("GET", "/admin/duplicates", &a, Value::Null).await;
+    assert!(d["groups"].as_array().unwrap().is_empty(), "not identical");
+    let g = &d["similar"][0];
+    assert_eq!(g["copies"][1]["differs"], json!(1));
+    assert_eq!(g["copies"][1]["pieces"], json!(3));
+    // Removing every exact copy leaves these alone.
+    assert_eq!(t.j("POST", "/admin/duplicates/clean", &a, json!({})).await.1, json!({"versions": 0, "games": 0}));
+    // Keep the newer one, by choice.
+    let keep = g["copies"][1]["version_id"].as_i64().unwrap();
+    let (s, r) = t.j("POST", "/admin/duplicates/clean", &a, json!({"key": g["key"], "keep": keep})).await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(r, json!({"versions": 1, "games": 1}));
+    assert_eq!(t.j("GET", &format!("/games/{first}"), &a, Value::Null).await.0, 404);
+    assert_eq!(t.j("GET", &format!("/games/{second}"), &a, Value::Null).await.0, 200);
+}
