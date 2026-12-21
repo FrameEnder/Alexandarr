@@ -66,6 +66,8 @@ async function send(j: Job) {
     }
     for (let round = 0; round < 5 && live(); round++) {
       const s = await api('GET', `/uploads/${j.up}`);
+      // Finished already: an earlier try got that far before the answer was lost.
+      if (s.state === 'done') { Object.assign(j.t, { state: 'done', done: j.t.size, game_id: s.game_id, version_id: s.version_id }); emit(); return; }
       j.t.done = s.received;
       const have = new Set<string>();
       for (const [f, c, n] of s.have) for (let k = 0; k < n; k++) have.add(`${f}:${c + k}`);

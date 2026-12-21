@@ -97,7 +97,7 @@ pub async fn create(State(app): State<App>, u: User, J(b): J<NewUpload>) -> Res<
     let dirs = b.dirs.iter().map(|d| clean_path(d)).collect::<Res<Vec<_>>>()?;
     if dirs.iter().any(|d| seen.contains(d)) { return Err(AppError::bad("A path is listed as both a file and a folder.")); }
     if let Some((free, _)) = free_space(&app.cfg.library) {
-        let pending: i64 = app.db.get().query_row("SELECT COALESCE(SUM(size-received),0) FROM uploads", [], |r| r.get(0))?;
+        let pending: i64 = app.db.get().query_row("SELECT COALESCE(SUM(size-received),0) FROM uploads WHERE done_version IS NULL", [], |r| r.get(0))?;
         if size + pending as u64 + (512 << 20) > free {
             return Err(AppError::new(StatusCode::INSUFFICIENT_STORAGE, "no_space", "The server doesn't have enough free space for this upload."));
         }
@@ -133,7 +133,7 @@ fn owned(app: &App, u: &User, id: &str) -> Res<Up> {
 
 pub async fn list(State(app): State<App>, u: User) -> Res<Json<Value>> {
     let db = app.db.get();
-    let mut q = db.prepare("SELECT id,name,title,label,kind,size,received,file_count,created_at,updated_at FROM uploads WHERE user_id=? ORDER BY created_at DESC")?;
+    let mut q = db.prepare("SELECT id,name,title,label,kind,size,received,file_count,created_at,updated_at FROM uploads WHERE user_id=? AND done_version IS NULL ORDER BY created_at DESC")?;
     let v = q.query_map([u.id], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "title": r.get::<_, String>(2)?, "label": r.get::<_, String>(3)?,
         "kind": r.get::<_, String>(4)?, "size": r.get::<_, i64>(5)?, "received": r.get::<_, i64>(6)?, "file_count": r.get::<_, i64>(7)?,
         "created_at": r.get::<_, i64>(8)?, "updated_at": r.get::<_, i64>(9)?})))?.collect::<Result<Vec<_>, _>>()?;
@@ -169,8 +169,14 @@ async fn recheck(app: &App, id: &str) -> Res<()> {
     Ok(())
 }
 
+/// A finished upload: its game and version.
+fn done(app: &App, id: &str) -> Res<Option<(i64, i64)>> {
+    Ok(app.db.get().query_row("SELECT done_game,done_version FROM uploads WHERE id=? AND done_version IS NOT NULL", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
 pub async fn get(State(app): State<App>, u: User, Path(id): Path<String>) -> Res<Json<Value>> {
     owned(&app, &u, &id)?;
+    if let Some((g, v)) = done(&app, &id)? { return Ok(Json(json!({"id": id, "state": "done", "game_id": g, "version_id": v}))); }
     recheck(&app, &id).await?;
     let db = app.db.get();
     let mut v = db.query_row("SELECT name,size,received,file_count,chunk_size,kind FROM uploads WHERE id=?", [&id], |r| Ok(json!({
@@ -338,20 +344,52 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
     Some(o)
 }
 
+/// Safe to repeat: a client that missed the answer (a dropped connection, the app closed while a big game was
+/// being put in place) gets the same result again, never a second copy of the game.
 pub async fn complete(State(app): State<App>, u: User, Path(id): Path<String>) -> Res<Json<Value>> {
     let up = owned(&app, &u, &id)?;
+    // Another request is finishing it: wait for that one.
+    for _ in 0..7200 {
+        if let Some((g, v)) = done(&app, &id)? { return Ok(Json(json!({"game_id": g, "version_id": v, "new_game": false}))); }
+        if !app.finishing.lock().contains(&id) { break; }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
     recheck(&app, &id).await?;
     if !app.finishing.lock().insert(id.clone()) { return Err(AppError::conflict("This upload is already being finished.")); }
     let (a, i) = (app.clone(), id.clone());
     let r = tokio::task::spawn_blocking(move || finish(&a, &i, up)).await;
     app.finishing.lock().remove(&id);
-    let (game, version, fresh) = r??;
+    let (game, version, fresh, copy) = r??;
+    if copy {
+        app.db.audit(u.who(), "upload", &format!("Upload matched version {version} of game {game} exactly, so no copy was kept"));
+        return Ok(Json(json!({"game_id": game, "version_id": version, "new_game": false, "already_there": true})));
+    }
     app.db.audit(u.who(), "upload", &format!("Uploaded version {version} of game {game}"));
     if fresh { app.queue_meta(game); }
     Ok(Json(json!({"game_id": game, "version_id": version, "new_game": fresh})))
 }
 
-fn finish(app: &App, id: &str, up: Up) -> Res<(i64, i64, bool)> {
+/// A version holding exactly these files (same sizes and contents, in any order), if there is one.
+pub fn same_files(db: &rusqlite::Connection, files: &[(u64, &[u8])]) -> Res<Option<(i64, i64)>> {
+    let Some((s0, h0)) = files.iter().find(|f| f.0 > 0) else { return Ok(None) };
+    let mut want: Vec<(u64, &[u8])> = files.to_vec();
+    want.sort();
+    let cands: Vec<i64> = db.prepare_cached("SELECT version_id FROM version_files WHERE size=? AND hashes=?")?.query_map(params![*s0 as i64, h0], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    for v in cands {
+        let mut have: Vec<(u64, Vec<u8>)> = db.prepare_cached("SELECT size,hashes FROM version_files WHERE version_id=?")?.query_map([v], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        if have.len() != want.len() { continue; }
+        have.sort();
+        if have.iter().zip(&want).all(|(a, b)| a.0 == b.0 && a.1.as_slice() == b.1) {
+            let g: i64 = db.query_row("SELECT game_id FROM versions WHERE id=?", [v], |r| r.get(0))?;
+            return Ok(Some((g, v)));
+        }
+    }
+    Ok(None)
+}
+
+/// Puts an upload in the library. Returns game, version, whether the game is new, and whether the upload was an
+/// exact copy of a version already there (then nothing new is kept).
+fn finish(app: &App, id: &str, up: Up) -> Res<(i64, i64, bool, bool)> {
     struct F { path: String, size: u64, exec: bool, hashes: Vec<u8> }
     let mut files: Vec<F>;
     let dirs: Vec<String>;
@@ -374,6 +412,17 @@ fn finish(app: &App, id: &str, up: Up) -> Res<(i64, i64, bool)> {
     }
     let missing: u64 = files.iter().map(|f| chunks_in(f.size, CHUNK) - f.hashes.len() as u64 / 32).sum();
     if missing > 0 { return Err(AppError::new(StatusCode::CONFLICT, "incomplete", format!("{missing} chunks are still missing."))); }
+    // The same files are already in the archive: point at them instead of adding a duplicate.
+    let found = same_files(&app.db.get(), &files.iter().map(|f| (f.size, f.hashes.as_slice())).collect::<Vec<_>>())?;
+    if let Some((g, v)) = found {
+        let mut db = app.db.get();
+        let tx = db.transaction()?;
+        mark_done(&tx, id, g, v)?;
+        tx.commit()?;
+        drop(db);
+        let _ = std::fs::remove_dir_all(staging(app, id));
+        return Ok((g, v, false, true));
+    }
 
     let dir = staging(app, id);
     std::fs::create_dir_all(&dir)?;
@@ -392,7 +441,7 @@ fn finish(app: &App, id: &str, up: Up) -> Res<(i64, i64, bool)> {
     let guess = if title.is_empty() { crate::meta::names::clean_title(&name, kind == "file") } else { title.chars().take(200).collect() };
     let root = format!("{} [{}]", slug(&guess), &id[..8]);
     std::fs::rename(&dir, app.cfg.library.join(&root))?;
-    let commit = || -> Res<(i64, i64, bool)> {
+    let commit = || -> Res<(i64, i64, bool, bool)> {
         let mut db = app.db.get();
         let tx = db.transaction()?;
         let fresh = game_id.is_none();
@@ -414,13 +463,21 @@ fn finish(app: &App, id: &str, up: Up) -> Res<(i64, i64, bool)> {
             let mut q = tx.prepare("INSERT INTO version_files VALUES(?,?,?,?,?,?)")?;
             for (i, f) in files.iter().enumerate() { q.execute(params![v, i as i64, f.path, f.size as i64, f.exec, f.hashes])?; }
         }
-        tx.execute("DELETE FROM uploads WHERE id=?", [id])?;
+        mark_done(&tx, id, g, v)?;
         crate::games::reindex(&tx, g)?;
         tx.commit()?;
-        Ok((g, v, fresh))
+        Ok((g, v, fresh, false))
     };
     let mut commit = commit;
     commit().inspect_err(|_| { let _ = std::fs::rename(app.cfg.library.join(&root), &dir); })
+}
+
+/// Keeps the upload's result, drops its pieces.
+fn mark_done(tx: &rusqlite::Transaction, id: &str, g: i64, v: i64) -> Res<()> {
+    tx.execute("UPDATE uploads SET done_game=?, done_version=?, updated_at=? WHERE id=?", params![g, v, now(), id])?;
+    tx.execute("DELETE FROM upload_chunks WHERE upload_id=?", [id])?;
+    tx.execute("DELETE FROM upload_files WHERE upload_id=?", [id])?;
+    Ok(())
 }
 
 pub async fn cancel(State(app): State<App>, u: User, Path(id): Path<String>) -> Res<Json<Value>> {

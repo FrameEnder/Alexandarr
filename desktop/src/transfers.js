@@ -294,6 +294,9 @@ class Engine extends EventEmitter {
     j.size = s.size;
     let st;
     if (j.upload) st = await call(server, 'GET', `/uploads/${j.upload}`, undefined, { signal, timeout: 600000 }).catch((e) => { if (e.status === 404) return null; throw e; });
+    // Finished already: an earlier try got that far before the answer was lost (a dropped connection, the app
+    // closed while a big game was put in place). Take the result rather than uploading it all again.
+    if (st?.state === 'done') { j.game_id = st.game_id; j.version_id = st.version_id; return; }
     if (!st) {
       st = await call(server, 'POST', '/uploads', { name: s.name, kind: s.kind, ...j.opts, files: s.files.map(({ path: p, size, exec }) => ({ path: p, size, exec })), dirs: s.dirs }); // not abortable, so a cancel always knows which upload to remove
       j.upload = st.id; j.sig = sig; j.reused = false; this.save(j);

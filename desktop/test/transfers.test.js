@@ -181,6 +181,27 @@ test('unsafe paths from a server are refused', () => {
   assert.equal(safePath('/tmp/root', 'a/b.txt'), path.resolve('/tmp/root/a/b.txt'));
 });
 
+test('an upload whose finish was missed is not sent again as a new game', async () => {
+  const src = path.join(dir, 'Ultra Moon');
+  fs.mkdirSync(src, { recursive: true });
+  fs.writeFileSync(path.join(src, 'Ultra Moon.3ds'), crypto.randomBytes(300000));
+  const e = engine('missed');
+  const id = await e.upload({ server: 's', source: src, title: 'Ultra Moon' });
+  const first = await settle(e, id);
+  const before = (await call(server, 'GET', '/games')).total;
+  // As if the app never heard the server finish: the job runs again with the same upload.
+  const j = e.jobs.get(id);
+  j.state = 'queued'; j.game_id = undefined; j.version_id = undefined;
+  e.next();
+  const again = await settle(e, id);
+  assert.equal(again.version_id, first.version_id);
+  assert.equal((await call(server, 'GET', '/games')).total, before, 'no new game');
+  // And the same files uploaded from scratch land on the game that's there.
+  const fresh = await settle(e, await e.upload({ server: 's', source: src, title: 'Ultra Moon copy' }));
+  assert.equal(fresh.version_id, first.version_id);
+  assert.equal((await call(server, 'GET', '/games')).total, before);
+});
+
 test('a disc game with several files goes loose into its platform folder, and deleting it takes only its files', async () => {
   const src = path.join(dir, 'Disc Quest');
   fs.mkdirSync(src, { recursive: true });

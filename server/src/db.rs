@@ -114,8 +114,14 @@ CREATE TABLE save_revs(id INTEGER PRIMARY KEY, set_id INTEGER NOT NULL REFERENCE
 CREATE INDEX save_revs_set ON save_revs(set_id,id);
 "#;
 
+/// Finished uploads stay a while, so a client that missed the answer learns the result instead of starting over.
+const FINISHED: &str = r#"
+ALTER TABLE uploads ADD COLUMN done_version INTEGER;
+ALTER TABLE uploads ADD COLUMN done_game INTEGER;
+"#;
+
 /// Schema steps in order. Add new ones to the end; never edit a released one.
-const MIGRATIONS: &[&str] = &[SCHEMA, LIBRARY, CHECKS, SAVES];
+const MIGRATIONS: &[&str] = &[SCHEMA, LIBRARY, CHECKS, SAVES, FINISHED];
 
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {

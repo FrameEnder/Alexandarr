@@ -132,6 +132,12 @@ The desktop and Android apps keep game saves on the server and bring them back o
 
 The apps sync when they start, every 10 minutes and when they come back to the front, or when you press Sync now. If two devices both changed a save since they last synced, the game's library page asks which to keep. The copy that isn't chosen is still kept on the server. The last 10 saves of each set are kept and any of them can be brought back. On the web page you can add save files to a game, and download any save as a ZIP. Saves go up to 128 MB per set and are stored in the data volume under `saves/`.
 
+### Uploads are never added twice
+
+Finishing an upload is safe to repeat. If an app misses the server's answer while a big game is being put in place (a dropped connection, the app closed or crashed), it asks again and gets the same game back instead of uploading everything a second time. The server also checks every finished upload against the archive: files that are already there byte for byte, under any name, point at the game that has them rather than making a copy.
+
+If duplicates were made before this (by v0.1.39 or earlier), **Admin → Overview** lists them. **Remove all copies** keeps the earliest of each, with its artwork, and moves favorites, played marks, collections, shelves and cloud saves from the copies to it.
+
 ### Version-to-version savings
 
 When you upload a new version of a game that's already in the archive, the app first sends a checksum of each 8 MB piece. Pieces the earlier versions already hold are copied on the server instead of sent again, so a patch only uploads what changed. On Btrfs (UGREEN NAS volumes) and XFS the copy shares the same blocks on disk, so the unchanged parts take no extra space. Each version shows how much it shares, and the admin overview shows the total.

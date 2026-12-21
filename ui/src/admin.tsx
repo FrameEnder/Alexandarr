@@ -87,11 +87,31 @@ function Settings() {
     <footer className="sticky"><button type="button" disabled={!Object.keys(d).length} onClick={() => put({})}>Undo changes</button><button className="primary" disabled={!Object.keys(d).length || run.busy}>Save settings</button></footer></form>;
 }
 
+interface DupCopy { version_id: number; game_id: number; title: string; platform: string; label: string; size: number; created_at: number; game_versions: number; uploader: string }
+/** Games uploaded more than once with the very same files: the oldest copy stays, the others can go. */
+function Duplicates({ changed }: { changed: () => void }) {
+  const { data, reload } = useGet<{ groups: { key: string; copies: DupCopy[] }[] }>('/admin/duplicates');
+  const [all, setAll] = useState(false);
+  const run = useAction();
+  if (!data?.groups.length) return null;
+  const extra = data.groups.reduce((n, g) => n + g.copies.length - 1, 0);
+  const clean = (key?: string) => run.do(async () => { const r = await api<{ versions: number; games: number }>('POST', '/admin/duplicates/clean', key ? { key } : {}); await reload(); changed(); return r; }, key ? 'Removed the extra copy' : 'Removed every extra copy');
+  return <div className="panel stack dupes">
+    <div><b>{count(extra, 'game')} {extra === 1 ? 'is' : 'are'} in the archive twice</b>
+      <p className="soft">These hold exactly the same files as a game added earlier, usually because an upload was sent again after its answer got lost. The earliest copy, with its artwork and history, stays. Favorites, played marks, collections, shelves and cloud saves on a copy move to the one that stays.</p></div>
+    <ul>{(all ? data.groups : data.groups.slice(0, 6)).map((g) => <li key={g.key}>
+      <div><A to={`/game/${g.copies[0].game_id}`}><b>{g.copies[0].title}</b></A><small>{g.copies[0].platform}, {bytes(g.copies[0].size)}. Kept: added {ago(g.copies[0].created_at).toLowerCase()}. {g.copies.length - 1 === 1 ? 'Copy' : 'Copies'}: added {g.copies.slice(1).map((c) => `${ago(c.created_at).toLowerCase()}${c.title !== g.copies[0].title ? ` as ${c.title}` : ''}`).join(', ')}.</small></div>
+      <button disabled={run.busy} onClick={() => clean(g.key)}>Remove {g.copies.length === 2 ? 'the copy' : 'the copies'}</button></li>)}</ul>
+    <div className="btns">{data.groups.length > 6 && <button className="link" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${data.groups.length}`}</button>}<button className="primary" disabled={run.busy} onClick={() => clean()}>Remove all {extra} copies</button></div>
+  </div>;
+}
+
 function Overview() {
-  const { data: s, error } = useGet<Record<string, any>>('/admin/stats');
+  const { data: s, error, reload } = useGet<Record<string, any>>('/admin/stats');
   if (!s) return <Loading error={error} />;
   const used = s.disk_total - s.disk_free;
   return <div className="stack">
+    <Duplicates changed={() => void reload()} />
     <dl className="facts"><div><dt>Games</dt><dd>{s.games}</dd></div><div><dt>Archive size</dt><dd>{bytes(s.bytes)}</dd></div><div><dt>Downloads</dt><dd>{s.downloads}</dd></div><div><dt>Accounts</dt><dd>{s.users}</dd></div>{s.reused > 0 && <div><dt>Shared between versions</dt><dd>{bytes(s.reused)}</dd></div>}{s.saves > 0 && <div><dt>Cloud saves</dt><dd>{bytes(s.saves)}</dd></div>}</dl>
     {s.disk_total > 0 && <div className="panel"><div className="xt"><b>Disk</b><span>{bytes(s.disk_free)} free of {bytes(s.disk_total)}</span></div><div className="prog"><i style={{ width: `${(used / s.disk_total) * 100}%` }} /></div></div>}
     <ul className="todo">{s.open_flags > 0 && <li><A to="/moderation">{count(s.open_flags, 'open flag')} to review</A></li>}{s.needs_match > 0 && <li><A to="/search?meta=review,unmatched,error">{count(s.needs_match, 'game needs', 'games need')} a match</A></li>}{s.hidden > 0 && <li><A to="/search?status=hidden">{count(s.hidden, 'hidden game')}</A></li>}{s.uploads_in_progress > 0 && <li>{count(s.uploads_in_progress, 'unfinished upload')}</li>}</ul>

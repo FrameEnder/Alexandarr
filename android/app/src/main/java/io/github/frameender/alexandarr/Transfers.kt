@@ -260,6 +260,9 @@ class Transfers(private val dir: File, private val disk: Disk, private val serve
         b.j.put("size", l.size)
         var st: JSONObject? = null
         if (b.j.has("upload")) st = try { Net.json(s, "GET", "/uploads/${b.j.getString("upload")}", null, 600) } catch (e: ApiError) { if (e.status == 404) null else throw e }
+        // Finished already: an earlier try got that far before the answer was lost (a dropped connection, the app
+        // closed while a big game was put in place). Take the result rather than uploading it all again.
+        if (st?.optString("state") == "done") { b.j.put("game_id", st.getLong("game_id")).put("version_id", st.getLong("version_id")); return }
         if (st == null) {
             val o = JSONObject(b.j.getJSONObject("opts").toString()).put("name", l.name).put("kind", if (l.folder) "folder" else "file").put("dirs", JSONArray(l.dirs))
                 .put("files", JSONArray(l.files.map { JSONObject().put("path", it.path).put("size", it.size) }))

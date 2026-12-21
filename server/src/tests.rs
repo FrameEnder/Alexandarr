@@ -161,7 +161,7 @@ async fn editing_searching_and_undo() {
     let mut t = start();
     let (k, o) = (t.user("sam", "user"), t.user("eve", "user"));
     let a = t.upload(&k, "Silver Harbor", &[("a", vec![1])]).await;
-    let b = t.upload(&k, "Silver Harbor 2", &[("a", vec![1])]).await;
+    let b = t.upload(&k, "Silver Harbor 2", &[("a", vec![2])]).await;
     let (s, g) = t.j("PATCH", &format!("/games/{a}"), &o, json!({"tags": ["Sailing", "Co-op"], "genres": ["Adventure"], "short_description": "Trade, sail, repeat."})).await;
     assert_eq!(s, 200, "{g}");
     assert_eq!(g["locked"], json!(["genres", "short_description", "tags"]));
@@ -522,4 +522,68 @@ async fn fingerprints_let_devices_find_games() {
     let v = files[0]["v"].as_i64().unwrap();
     assert_eq!(f["versions"][v.to_string()]["game_id"], json!(g));
     assert_eq!(f["chunk"], json!(c));
+}
+
+#[tokio::test]
+async fn finishing_twice_or_uploading_the_same_files_never_makes_a_copy() {
+    let mut t = start();
+    let a = t.user("root", "admin");
+    let rom = vec![9u8; 5000];
+    let (s, u) = t.j("POST", "/uploads", &a, json!({"name": "Ultra Moon.3ds", "kind": "file", "files": [{"path": "Ultra Moon.3ds", "size": rom.len()}]})).await;
+    assert_eq!(s, 201);
+    let id = u["id"].as_str().unwrap().to_string();
+    let mut body = files::frame_header(0, 0, rom.len() as u32, &files::sha256(&rom)).to_vec();
+    body.extend(&rom);
+    assert_eq!(t.raw("POST", &format!("/uploads/{id}/chunks"), &a, body, "application/octet-stream").await.0, 200);
+    let (_, first) = t.j("POST", &format!("/uploads/{id}/complete"), &a, Value::Null).await;
+    // The app missed that answer and asks again: same game, nothing new.
+    let (s, again) = t.j("POST", &format!("/uploads/{id}/complete"), &a, Value::Null).await;
+    assert_eq!(s, 200, "{again}");
+    assert_eq!((again["game_id"].clone(), again["version_id"].clone()), (first["game_id"].clone(), first["version_id"].clone()));
+    let (s, st) = t.j("GET", &format!("/uploads/{id}"), &a, Value::Null).await;
+    assert_eq!((s, st["state"].as_str()), (200, Some("done")));
+    assert_eq!(st["version_id"], first["version_id"]);
+    assert_eq!(t.j("GET", "/admin/stats", &a, Value::Null).await.1["uploads_in_progress"], json!(0));
+    // The same file uploaded again from scratch, under another name: pointed at what's there.
+    let (_, u2) = t.j("POST", "/uploads", &a, json!({"name": "copy.3ds", "kind": "file", "files": [{"path": "copy.3ds", "size": rom.len()}]})).await;
+    let id2 = u2["id"].as_str().unwrap().to_string();
+    let mut body = files::frame_header(0, 0, rom.len() as u32, &files::sha256(&rom)).to_vec();
+    body.extend(&rom);
+    t.raw("POST", &format!("/uploads/{id2}/chunks"), &a, body, "application/octet-stream").await;
+    let (s, dup) = t.j("POST", &format!("/uploads/{id2}/complete"), &a, Value::Null).await;
+    assert_eq!(s, 200, "{dup}");
+    assert_eq!(dup["already_there"], json!(true));
+    assert_eq!(dup["version_id"], first["version_id"]);
+    assert_eq!(t.j("GET", "/games", &a, Value::Null).await.1["total"], json!(1));
+}
+
+#[tokio::test]
+async fn duplicates_already_made_are_found_and_cleaned() {
+    let mut t = start();
+    let (a, sam) = (t.user("root", "admin"), t.user("sam", "user"));
+    let keep = t.upload(&a, "Pokemon Moon", &[("Pokemon Moon.3ds", vec![3; 7000])]).await;
+    // A copy made the old way: another game with a version holding the same files.
+    let copy = {
+        let db = t.app.db.get();
+        db.execute("INSERT INTO games(title,sort_title,platform,created_at,updated_at) VALUES('Pokemon Moon','pokemon moon','Nintendo 3DS',9e9,9e9)", []).unwrap();
+        let g = db.last_insert_rowid();
+        let (v0, root): (i64, String) = db.query_row("SELECT id,root FROM versions WHERE game_id=?", [keep], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        std::fs::create_dir_all(t.dir.join("library").join(format!("{root}-copy"))).unwrap();
+        db.execute("INSERT INTO versions(game_id,label,kind,name,root,size,file_count,chunk_size,dirs,created_at) SELECT ?1,label,kind,name,?2,size,file_count,chunk_size,dirs,9e9 FROM versions WHERE id=?3", rusqlite::params![g, format!("{root}-copy"), v0]).unwrap();
+        let v = db.last_insert_rowid();
+        db.execute("INSERT INTO version_files SELECT ?1,idx,path,size,exec,hashes FROM version_files WHERE version_id=?2", rusqlite::params![v, v0]).unwrap();
+        g
+    };
+    assert_eq!(t.raw("PUT", &format!("/games/{copy}/marks/favorite"), &sam, vec![], "").await.0, 200);
+    let (s, d) = t.j("GET", "/admin/duplicates", &a, Value::Null).await;
+    assert_eq!(s, 200, "{d}");
+    let g = &d["groups"][0]["copies"];
+    assert_eq!((g[0]["game_id"].as_i64(), g[1]["game_id"].as_i64()), (Some(keep), Some(copy)), "oldest first");
+    assert_eq!(t.j("GET", "/admin/duplicates", &sam, Value::Null).await.0, 403);
+    let (s, r) = t.j("POST", "/admin/duplicates/clean", &a, json!({})).await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(r, json!({"versions": 1, "games": 1}));
+    assert_eq!(t.j("GET", &format!("/games/{copy}"), &a, Value::Null).await.0, 404);
+    assert_eq!(t.j("GET", &format!("/games/{keep}"), &sam, Value::Null).await.1["mine"]["favorite"], json!(true), "the favorite moved to the game that stayed");
+    assert!(t.j("GET", "/admin/duplicates", &a, Value::Null).await.1["groups"].as_array().unwrap().is_empty());
 }

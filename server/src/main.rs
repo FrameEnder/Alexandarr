@@ -123,6 +123,8 @@ pub fn router(app: App) -> Router {
         .route("/me/retroachievements", put(ra::set_user))
         .route("/games/{id}/achievements", get(ra::achievements))
         .route("/admin/dumps", get(verify::status))
+        .route("/admin/duplicates", get(admin::duplicates))
+        .route("/admin/duplicates/clean", post(admin::clean_duplicates))
         .route("/admin/dumps/refresh", post(verify::refresh))
         .route("/me/keys", get(auth::my_keys).post(auth::create_key))
         .route("/me/keys/{id}", delete(auth::delete_key))
